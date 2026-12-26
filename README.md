@@ -1,16 +1,17 @@
 # OpenRec Rank Engine
 
-[v0.2.1 release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
-
 [![CI](https://github.com/open-rec/rank-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/open-rec/rank-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.141.1-009688?logo=fastapi&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.10.0-EE4C2C?logo=pytorch&logoColor=white)
 
-Online ranking service for OpenRec. `rec-server`'s rank DAG nodes POST a source user plus candidate
-items or users and receive a score per candidate, which is fused with recall scores.
+Score candidate items or users in an OpenRec cluster. [rec-server](https://github.com/open-rec/rec-server)
+sends a source user and candidates to `POST /model/score` and combines the returned scores
+with retrieval scores. The FastAPI service listens on port `8123` and serves PyTorch LR/FM
+and LightGBM models trained by [rec-algorithm](https://github.com/open-rec/rec-algorithm).
+Standalone bypasses this service by default.
 
-FastAPI serving for PyTorch LR/FM and LightGBM, listening on port 8123.
+[OpenRec quick start](https://github.com/open-rec/openrec#quick-start) · [Start](#start) · [Scoring API](#api) · [Models](#models) · [v0.2.1 release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/open-rec/openrec/discussions/categories/q-a)
 
 ## how it fits in
 
