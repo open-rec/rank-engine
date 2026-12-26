@@ -80,7 +80,7 @@ build downloads the replacement Torch/CUDA wheels as well as the tree inference 
 The image uses Ubuntu system Python; pip installation is explicitly enabled inside
 the container with `PIP_BREAK_SYSTEM_PACKAGES=1`. It
 uses the sibling `rec-algorithm` directory as a BuildKit additional context, joins
-`openrec-bigdata`, reads Redis at `redis:6379`, mounts the sibling `model` directory read-only at
+`openrec-bigdata`, reads Redis at `redis:6379`, mounts `OPENREC_MODEL_ROOT` (default `../openrec/model`) read-only at
 `/bootstrap-models`, and automatically loads the default LR checkpoint. The separate
 `openrec-model-artifacts` volume is mounted at `/models` for retained releases and active state. The default deployment does not
 require an NVIDIA runtime. To explicitly reserve all visible GPUs, add the repository-owned
@@ -214,11 +214,11 @@ easily missed. From the OpenRec workspace root, use:
 ```shell
 curl -X POST http://127.0.0.1:8123/model/load \
   -H 'Content-Type: application/json' \
-  -d '{"type": "lr", "model": "model/rank/item/lr/lr.pth", "feature": "model/rank/item/lr/lr.features.json"}'
+  -d '{"type": "lr", "model": "openrec/model/rank/item/lr/lr.pth", "feature": "openrec/model/rank/item/lr/lr.features.json"}'
 ```
 
 When running from the `rank-engine` directory, prefix both host paths with `../`. The cluster
-Compose does not use these relative paths: it mounts the model repository at `/bootstrap-models`
+Compose does not use these relative paths: it mounts the selected bootstrap directory at `/bootstrap-models`
 and configures `/bootstrap-models/rank/item/lr/lr.pth` plus the matching feature sidecar. User ranking
 uses `/bootstrap-models/rank/user/lr/lr.pth`; requests set `target_type=user` and use `candidate_ids`.
 
@@ -236,8 +236,8 @@ fallback for legacy checkpoints without a sidecar.
 
 For a legacy model without a feature sidecar, `dim` constructs `LRModel(dim)` before
 `load_state_dict`, so a mismatch fails to load. The current generated bootstrap checkpoint in
-[model](https://github.com/open-rec/model) includes a fitted sidecar and manifest; use their
-recorded input dimension rather than a historical hard-coded width. The checked-in item LR
+[model](https://github.com/open-rec/openrec/tree/master/model) includes a fitted sidecar and manifest; use their
+recorded input dimension rather than a historical hard-coded width. The sample item LR
 manifest currently records 423, which may change when the bundle is regenerated.
 
 ### score
@@ -312,11 +312,11 @@ Train a checkpoint with `rec-algorithm`, or use the generated example-fixture bo
 
 | Source | Type | Dim | Path |
 |---|---|---|---|
-| [model](https://github.com/open-rec/model) | LR | from `lr.features.json` / `lr.manifest.json` (currently 423) | `model/rank/item/lr/lr.pth` from the workspace root |
+| [model](https://github.com/open-rec/openrec/tree/master/model) | LR | from `lr.features.json` / `lr.manifest.json` (currently 423) | `openrec/model/rank/item/lr/lr.pth` from the workspace root |
 | `rec-algorithm` `test_lr.py::test_train` | LR | depends on the fitted feature space | `{model_home}/rank/default/lr.pth` |
 
-`model_home` uses `OPENREC_MODEL_HOME` first, then the sibling model repository when it has a
-`rank/` directory, otherwise `rec-algorithm/model`. Every checkpoint must travel with its matching
+`model_home` uses `OPENREC_MODEL_HOME` first, then `OPENREC_MODEL_ROOT`, then the distribution
+`openrec/model` when present, otherwise `rec-algorithm/model`. Every checkpoint must travel with its matching
 `*.features.json`; the current default bundle is generated from `openrec/data/test`, not Douban.
 
 ## configuration

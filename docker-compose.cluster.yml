@@ -25,7 +25,7 @@ services:
       RANK_WORKERS: 1
     volumes:
       - openrec-model-artifacts:/models
-      - ../model:/bootstrap-models:ro
+      - ${OPENREC_MODEL_ROOT:-../openrec/model}:/bootstrap-models:ro
     ports:
       - "8123:8123"
     networks:
