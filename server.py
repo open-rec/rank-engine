@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from typing import Literal
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
 
@@ -22,7 +23,7 @@ from service.model_service import ModelService
 from service.inference_service import InferenceService
 from util.redis_util import get_redis_client
 
-app = FastAPI(title="OpenRec Rank Engine", version="0.2.0")
+app = FastAPI(title="OpenRec Rank Engine", version="0.2.1")
 feature_service = FeatureService()
 model_service = ModelService(feature_service)
 inference_service = InferenceService(model_service, feature_service)
@@ -177,6 +178,14 @@ def health():
     return JSONResponse(
         status_code=200 if result["data"]["ready"] else 503, content=result
     )
+
+
+@app.get("/model/current/{target}")
+def current_model(target: Literal["item", "user"]):
+    """Wait for in-flight activation before reconciling a lost load response."""
+    with model_service.load_lock:
+        runtime = model_service.current(target)
+        return response(runtime.info if runtime is not None else None)
 
 
 @app.post("/model/load")

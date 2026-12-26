@@ -1,6 +1,6 @@
 # OpenRec Rank Engine
 
-[Release v0.2.0](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
+[v0.2.1 release candidate](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md)
 
 [![CI](https://github.com/open-rec/rank-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/open-rec/rank-engine/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -139,6 +139,7 @@ If `rec-server` also runs in the `openrec-bigdata` Docker network, use `rank.hos
 | GET | `/health` | readiness; HTTP 503 until Redis and required model feature snapshots are usable |
 | GET | `/metrics` | HTTP and business-error counters, latency, and per-target model state |
 | POST | `/model/load` | load a checkpoint into memory |
+| GET | `/model/current/{target}` | Wait for a concurrent load and return the active item or user model metadata, or null |
 | POST | `/model/score` | score candidate items or users for a source user |
 | POST | `/model/refresh-features` | rebuild the Redis-backed `item` and `user` feature caches |
 | POST | `/clean` | drop the loaded model and free CUDA cache |

@@ -275,6 +275,8 @@ def test_http_load_score_refresh_clean_contract(tmp_path, monkeypatch, client, t
         expected_keys.add("factor_dim")
     assert set(envelope["data"]) == expected_keys
     assert envelope["data"]["target_type"] == target
+    assert client.get("/model/current/" + target).json()["data"] == envelope["data"]
+    assert client.get("/model/current/unknown").status_code == 422
     body = {"user_id": "u", "item_ids": ["c", "missing"], "target_type": target}
     legacy = client.post("/model/score", json=body)
     assert legacy.status_code == 200

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 — release candidate, 2026-12-26
+
+- Expose GET /model/current/{target} under the model load lock so the console can resolve interrupted item and user activations.
+- Verify runtime metadata through the HTTP load contract for LR, FM and LightGBM.
+
 ## 0.2.0 — 2026-10-18
 
 - Separate HTTP handling, model lifecycle, feature loading and inference orchestration.
