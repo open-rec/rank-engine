@@ -3,7 +3,11 @@
 import logging
 
 from error_code import ErrorCode, ReException
-from inference.batch import prepare_batch
+from inference.batch import prepare_batch, uses_candidate_context
+
+
+class CandidateContextRequired(Exception):
+    """The selected runtime requires the complete per-candidate request."""
 
 
 class InferenceService:
@@ -11,7 +15,7 @@ class InferenceService:
         self.model_service = model_service
         self.feature_service = feature_service
 
-    def score(self, request):
+    def score(self, request, *, static_only=False):
         runtime = self.model_service.current(request.target_type)
         if runtime is None:
             try:
@@ -24,6 +28,10 @@ class InferenceService:
         target = runtime.info.get("target_type", "item")
         if request.target_type != target:
             raise ReException(ErrorCode.INVALID_MODEL)
+        # Check the same runtime we score against. A concurrent activation cannot
+        # switch a compact request to a model requiring per-candidate features.
+        if static_only and uses_candidate_context((runtime.snapshot or {}).get("space")):
+            raise CandidateContextRequired
         if not (request.candidate_ids or request.item_ids):
             return {}
         try:

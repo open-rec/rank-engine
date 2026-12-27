@@ -5,7 +5,7 @@ from typing import Literal
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -17,10 +17,10 @@ from prometheus_client import (
 
 from config import Config
 from error_code import ErrorCode, ReException
-from proto import Model, ReResponse, UserItems
+from proto import Model, ReResponse, ScoreResponse, UserItems
 from service.feature_service import FeatureService
 from service.model_service import ModelService
-from service.inference_service import InferenceService
+from service.inference_service import CandidateContextRequired, InferenceService
 from util.redis_util import get_redis_client
 
 app = FastAPI(title="OpenRec Rank Engine", version="0.2.1")
@@ -218,9 +218,18 @@ def clean():
     return response(message="model unloaded")
 
 
-@app.post("/model/score")
+@app.post("/model/score", response_model=ScoreResponse)
 def score(user_items: UserItems):
     return response(inference_service.score(user_items))
+
+
+@app.post("/model/score/static", response_model=ScoreResponse)
+def score_static(user_items: UserItems):
+    """Allow omitted candidate contexts only for a compatible active model."""
+    try:
+        return response(inference_service.score(user_items, static_only=True))
+    except CandidateContextRequired as error:
+        raise HTTPException(status_code=409, detail="Use /model/score with candidate contexts") from error
 
 
 if __name__ == "__main__":

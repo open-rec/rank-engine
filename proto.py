@@ -1,7 +1,7 @@
 import json
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 
 class Model(BaseModel):
@@ -32,6 +32,15 @@ class UserItems(BaseModel):
     def normalize_session_id(cls, value):
         # Older Java callers serialize an absent optional session as JSON null.
         return "" if value is None else value
+
+
+class ScoreResponse(BaseModel):
+    """Typed success payload so FastAPI serializes the score map in one pass."""
+
+    code: int
+    status: str
+    data: Dict[str, FiniteFloat]
+    message: str
 
 
 class ReResponse:

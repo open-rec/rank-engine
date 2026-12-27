@@ -201,6 +201,27 @@ def test_lazy_restore_retries_published_model_after_transient_failure(
     assert active_info()["path"] == info.model
 
 
+def test_compact_request_rechecks_runtime_on_activation(client):
+    from test_inference import serving_model
+
+    body = {"user_id": "u", "candidate_ids": ["a", "missing", "b"]}
+    install_model(serving_model("lr", dynamic=False), projected=True)
+    full = client.post("/model/score", json={**body, "candidate_contexts": {"a": {"device": "phone"}}})
+    assert full.json()["code"] == 0
+    assert client.post("/model/score/static", json=body).json() == full.json()
+    install_model(serving_model("lr", dynamic=True), projected=True)
+    assert client.post("/model/score/static", json=body).status_code == 409
+    assert client.post("/model/score", json={**body, "candidate_contexts": {"a": {"device": "phone"}}}).json()["code"] == 0
+
+
+def test_batch_score_wire_format(client, monkeypatch):
+    scores = {f"item_{i}": i / 1000 for i in range(1000)}
+    monkeypatch.setattr(server.inference_service, "score", lambda request: scores)
+    result = client.post("/model/score", json={"user_id": "u", "candidate_ids": list(scores)})
+    assert result.status_code == 200
+    assert result.json() == {"code": 0, "status": "success", "message": "", "data": scores}
+
+
 def test_health_readiness_and_both_targets(tmp_path, monkeypatch, client):
     monkeypatch.setattr(
         server, "get_redis_client", lambda: SimpleNamespace(ping=lambda: True)

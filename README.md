@@ -6,7 +6,7 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.10.0-EE4C2C?logo=pytorch&logoColor=white)
 
 Score candidate items or users in an OpenRec cluster. [rec-server](https://github.com/open-rec/rec-server)
-sends a source user and candidates to `POST /model/score` and combines the returned scores
+sends a source user and candidates for scoring and combines the returned scores
 with retrieval scores. The FastAPI service listens on port `8123` and serves PyTorch LR/FM
 and LightGBM models trained by [rec-algorithm](https://github.com/open-rec/rec-algorithm).
 Standalone bypasses this service by default.
@@ -16,7 +16,7 @@ Standalone bypasses this service by default.
 ## how it fits in
 
 ```
-rec-server ──POST /model/score──> rank-engine ──> registered LR / FM / LightGBM predictor
+rec-server ──POST score request──> rank-engine ──> registered LR / FM / LightGBM predictor
                                        │
                                        └──reads user:* / item:* features──> Redis
 ```
@@ -142,6 +142,7 @@ If `rec-server` also runs in the `openrec-bigdata` Docker network, use `rank.hos
 | POST | `/model/load` | load a checkpoint into memory |
 | GET | `/model/current/{target}` | Wait for a concurrent load and return the active item or user model metadata, or null |
 | POST | `/model/score` | score candidate items or users for a source user |
+| POST | `/model/score/static` | score without per-candidate context when the active model permits it |
 | POST | `/model/refresh-features` | rebuild the Redis-backed `item` and `user` feature caches |
 | POST | `/clean` | drop the loaded model and free CUDA cache |
 | GET | `/` | static `index.html` |
@@ -241,6 +242,14 @@ recorded input dimension rather than a historical hard-coded width. The sample i
 manifest currently records 423, which may change when the bundle is regenerated.
 
 ### score
+
+Use `POST /model/score` for the general API. The optional `/model/score/static` route
+accepts the same envelope and lets rec-server omit the per-candidate feature maps.
+The engine checks the context and interaction dimensions on the exact runtime
+used for inference, including after a model switch. A model using either block
+returns HTTP 409 before scoring. Send the complete batch to `/model/score` in that
+case. A previous engine without the optional route returns HTTP 404. Both successful
+routes return the same score map. Include both paths in per-route monitoring.
 
 ```shell
 curl -X POST http://127.0.0.1:8123/model/score \

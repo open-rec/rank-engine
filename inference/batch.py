@@ -43,6 +43,10 @@ class InferenceBatch:
         return matrix
 
 
+def uses_candidate_context(space):
+    return space is not None and (space.context_width or space.interaction_width)
+
+
 def prepare_batch(request, runtime, feature_service):
     snapshot = runtime.snapshot
     candidate_ids = request.candidate_ids or request.item_ids
@@ -79,7 +83,7 @@ def prepare_batch(request, runtime, feature_service):
         hit_positions.append(position)
     if hit_items:
         dynamic_parts = []
-        if space is not None and (space.context_width or space.interaction_width):
+        if uses_candidate_context(space):
             from algorithm.feature.context_feature import materialize_request_context
             # Positions and counts refer to the full request, including
             # missing candidates. Encode all hit rows in one batch.
