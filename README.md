@@ -11,7 +11,7 @@ with retrieval scores. The FastAPI service listens on port `8123` and serves PyT
 and LightGBM models trained by [rec-algorithm](https://github.com/open-rec/rec-algorithm).
 Standalone bypasses this service by default.
 
-[OpenRec quick start](https://github.com/open-rec/openrec#quick-start) · [Start](#start) · [Scoring API](#api) · [Models](#models) · [v0.2.1 release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/open-rec/openrec/discussions/categories/q-a)
+[OpenRec quick start](https://github.com/open-rec/openrec#quick-start) · [Start](#start) · [Scoring API](#api) · [Models](#models) · [v0.2.2 release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/open-rec/openrec/discussions/categories/q-a)
 
 ## how it fits in
 

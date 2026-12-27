@@ -1,10 +1,11 @@
-# rank-engine v0.2.1
+# rank-engine v0.2.2
 
-Released on 2026-12-26 as part of the OpenRec v0.2.1 source distribution.
+Part of the OpenRec v0.2.2 source distribution.
 
-- Expose GET /model/current/{target} under the model load lock so the console can resolve interrupted item and user activations.
-- Verify runtime metadata through the HTTP load contract for LR, FM and LightGBM.
+- Serialize typed score batches and verify the active model snapshot when receiving compact requests from rec-server. Full requests remain available for models that require context.
+- Mount sample models from the distribution's `model/` directory or a custom root. Keep runtime releases in the shared model volume.
+- Deploy the matching rank-engine before enabling compact requests on rec-server. Existing full scoring requests remain supported.
 
-Use the commits in the [OpenRec v0.2.1 manifest](https://github.com/open-rec/openrec/blob/v0.2.1/release/openrec.json).
-To roll back, restore the compatible v0.2.0 component set and its saved state.
-See the [changelog](https://github.com/open-rec/rank-engine/blob/v0.2.1/CHANGELOG.md).
+Use the [pinned component set](https://github.com/open-rec/openrec/blob/v0.2.2/release/openrec.json)
+and the [upgrade and rollback guide](https://github.com/open-rec/openrec/blob/v0.2.2/RELEASE_NOTES.md).
+See the [changelog](https://github.com/open-rec/rank-engine/blob/v0.2.2/CHANGELOG.md).
