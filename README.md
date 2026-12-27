@@ -414,3 +414,23 @@ snapshot. The service checks the Redis feature snapshots against this cutoff and
 recency, rolling windows and content age at that time. Health reports `replay_epoch_seconds`
 (zero in live mode). In replay mode model metadata includes SHA-256 digests of the loaded
 checkpoint and feature sidecar. Use an isolated model state directory for each family.
+
+## Check training and serving features at a replay cutoff
+
+Use the matching rec-algorithm wheel and a disposable Redis instance initialized by
+OpenRec from the same split and bootstrap bundle. Run from this repository with
+the training CSVs and bundle available locally.
+
+```bash
+export REDIS_HOST=127.0.0.1 REDIS_PORT=6379
+export OPENREC_REPLAY_EPOCH_SECONDS=1651680000
+python verify_replay.py --data "$split/train" --model-root "$split/models"
+```
+
+The command checks the bundle hashes and clock, reconstructs both entity tables from
+pre-cutoff events and loads live Redis data through FeatureService. It compares every
+float32 input by entity ID for item LR, FM and LightGBM. A mismatch, non-finite value
+or missing entity fails the command. The output only contains aggregate counts.
+This read-only check covers fixed entity features. It excludes request context,
+live stream updates and inference hardware. Feature-space schema 3 records optional
+relative time and no-history encoders. Older sidecars keep their original transforms.

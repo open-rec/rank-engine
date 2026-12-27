@@ -246,3 +246,46 @@ def test_replay_checks_snapshot_clock_and_freezes_recency(monkeypatch):
     snapshot["asOfTime"] = 100
     result = fresh_service()._merge_event_features(users, {"u": snapshot})
     assert result.iloc[0].event_recency_seconds == 30
+
+
+@pytest.mark.parametrize("family", ["lr", "fm", "lightgbm"])
+@pytest.mark.parametrize("target", ["item", "user"])
+def test_training_and_redis_event_vectors_match_at_replay_cutoff(
+    tmp_path, monkeypatch, family, target
+):
+    from algorithm.feature.event_feature import enrich_entity_features
+    from algorithm.feature.feature_space import FeatureSpace
+
+    from config import Config
+
+    clock = 1_700_000_000
+    monkeypatch.setattr(Config.SERVER, "REPLAY_EPOCH_SECONDS", clock)
+    events = pd.DataFrame([
+        {"user_id": "u", "item_id": "i", "time": clock - age, "type": "click"}
+        for age in (300, 70, -10)
+    ])
+    keys = ("event_count", "event_first_time", "event_last_time", "event_recency_seconds")
+    selection = {"user": ["user." + k for k in keys], "candidate": [target + "." + k for k in keys]}
+    data, frames = {}, {}
+    for role, key in (("user", "u"), ("item", "i")):
+        records = {0: {"id": key}, 1: {"id": "cold"}}
+        data[role + ":*"] = records
+        frames[role] = enrich_entity_features(pd.DataFrame(records.values()), events, role, clock)
+        data["feature:" + role + ":*"] = {
+            0: {"entityId": key, "asOfTime": clock, "features": {
+                "event_count": "2", "event_first_time": str(clock - 300),
+                "event_last_time": str(clock - 70), "event_recency_seconds": 0,
+            }}
+        }
+    space = FeatureSpace.for_model(family, target, selection, relative_time=True).fit(frames["user"], frames[target])
+    path = tmp_path / "rank.features.json"
+    space.save(path)
+    service = fresh_service()
+    monkeypatch.setattr(service, "_batch_load", lambda pattern, batch_size: data[pattern])
+    actual = service.prepare_all_features(path)
+    expected = space.build_maps(frames["user"], frames[target])
+    for role, vectors in zip(("users", "items"), expected):
+        assert actual[role].keys() == vectors.keys()
+        for key, vector in vectors.items():
+            np.testing.assert_array_equal(actual[role][key], vector)
+        assert actual[role]["cold"][2] == 1
