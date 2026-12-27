@@ -229,3 +229,20 @@ def test_empty_window_histogram_clears_old_values():
                 "event_click_price_mean_1d": 80}
     fresh_service()._refresh_window_stats(features, {}, 100)
     assert all(value == 0 for value in features.values())
+
+
+def test_replay_checks_snapshot_clock_and_freezes_recency(monkeypatch):
+    from config import Config, replay_epoch
+
+    monkeypatch.setenv("OPENREC_REPLAY_EPOCH_SECONDS", "1700000000000")
+    with pytest.raises(ValueError):
+        replay_epoch()
+    monkeypatch.setattr(Config.SERVER, "REPLAY_EPOCH_SECONDS", 100)
+    users = pd.DataFrame([{"id": "u"}])
+    snapshot = {"entityId": "u", "asOfTime": 99,
+                "features": {"event_recency_seconds": 0, "event_last_time": 70}}
+    with pytest.raises(ValueError, match="cutoff"):
+        fresh_service()._merge_event_features(users, {"u": snapshot})
+    snapshot["asOfTime"] = 100
+    result = fresh_service()._merge_event_features(users, {"u": snapshot})
+    assert result.iloc[0].event_recency_seconds == 30

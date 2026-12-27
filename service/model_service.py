@@ -1,5 +1,6 @@
 """Model lifecycle and atomic publication of complete serving runtimes."""
 
+import hashlib
 import json
 import logging
 import os
@@ -182,6 +183,10 @@ class ModelService:
                 "catalog_sha256": snapshot.get("catalog_sha256"),
                 "target_type": target,
             }
+            if Config.SERVER.REPLAY_EPOCH_SECONDS:
+                for name, path in (("model_sha256", info.model), ("feature_sha256", feature_file)):
+                    with Path(path).open("rb") as stream:
+                        metadata[name] = hashlib.file_digest(stream, "sha256").hexdigest()
             runtime = ModelRuntime(loaded, definition, snapshot, executor, metadata)
             with self.model_lock:
                 if persist:

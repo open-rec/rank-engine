@@ -13,7 +13,18 @@ class RedisConfig(object):
     SOCKET_TIMEOUT = float(os.getenv("REDIS_SOCKET_TIMEOUT", "2"))
 
 
+def replay_epoch():
+    value = os.getenv("OPENREC_REPLAY_EPOCH_SECONDS", "").strip()
+    if not value:
+        return 0
+    seconds = int(value)
+    if not 0 < seconds < 10**10:
+        raise ValueError("OPENREC_REPLAY_EPOCH_SECONDS must be positive Unix seconds")
+    return seconds
+
+
 class ServerConfig(object):
+    REPLAY_EPOCH_SECONDS = replay_epoch()
     HOST = os.getenv("RANK_HOST", "0.0.0.0")
     PORT = _int("RANK_PORT", 8123)
     WORKERS = _int("RANK_WORKERS", 1)

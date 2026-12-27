@@ -11,6 +11,7 @@ services:
     container_name: rank-engine
     restart: unless-stopped
     environment:
+      OPENREC_REPLAY_EPOCH_SECONDS: "${OPENREC_REPLAY_EPOCH_SECONDS:-}"
       REDIS_HOST: redis
       REDIS_PORT: 6379
       MODEL_TYPE: lr

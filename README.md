@@ -406,3 +406,11 @@ docker run --rm --entrypoint python -v "$PWD:/work:ro" \
 ```
 
 Use `--build-arg RANK_TEST_BASE_IMAGE=<image>` to test another serving image.
+
+### Historical evaluation
+
+Set `OPENREC_REPLAY_EPOCH_SECONDS` only for a disposable deployment of a fixed training
+snapshot. The service checks the Redis feature snapshots against this cutoff and computes
+recency, rolling windows and content age at that time. Health reports `replay_epoch_seconds`
+(zero in live mode). In replay mode model metadata includes SHA-256 digests of the loaded
+checkpoint and feature sidecar. Use an isolated model state directory for each family.

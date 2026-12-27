@@ -164,6 +164,7 @@ def health():
     result = response(
         {
             "redis": redis_ok,
+            "replay_epoch_seconds": Config.SERVER.REPLAY_EPOCH_SECONDS,
             "model_loaded": loaded,
             "model": current,
             "features": features,

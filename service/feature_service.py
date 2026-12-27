@@ -11,6 +11,7 @@ from algorithm.feature.user_feature import UserFeature
 from algorithm.feature.feature_space import FeatureSpace
 from algorithm.feature.feature_catalog import FeatureCatalog
 
+from config import Config
 from sugar import singleton
 from util.redis_util import get_redis_client
 
@@ -242,7 +243,7 @@ class FeatureService(object):
             self._batch_load("feature:item:*", batch_size=500),
             accepted_catalog,
         )
-        item_feature = ItemFeature(items=items)
+        item_feature = ItemFeature(items=items, as_of_time=Config.SERVER.REPLAY_EPOCH_SECONDS or None)
         # ItemFeature applies the shared content materializer (including
         # camelCase aliases and content_age_hours) used by offline training.
         item_feature.materialized_columns = set(item_feature.items.columns)
@@ -276,6 +277,9 @@ class FeatureService(object):
                 continue
             snapshot_sha = snapshot.get("catalogSha256")
             snapshot_version = snapshot.get("catalogVersion")
+            epoch = Config.SERVER.REPLAY_EPOCH_SECONDS
+            if epoch and int(snapshot.get("asOfTime") or 0) != epoch:
+                raise ValueError("feature snapshot does not match replay cutoff")
             if snapshot_sha and (int(snapshot_version), snapshot_sha) not in (
                 (catalog.version, catalog.sha256),
                 accepted_catalog,
@@ -288,7 +292,7 @@ class FeatureService(object):
             # last arriving event.
             features = dict(features)
             features.update(string_features)
-            now = int(time.time())
+            now = epoch or int(time.time())
             last_time = int(features.get("event_last_time", 0) or 0)
             if "event_recency_seconds" in features:
                 features["event_recency_seconds"] = (
