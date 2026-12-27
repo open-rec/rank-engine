@@ -70,6 +70,11 @@ def convert_model(booster):
                 pending.extend(((right, node["right_child"]), (left, node["left_child"])))
             builder.end_node()
         builder.end_tree()
-    sigmoid = next(float(part.split(":", 1)[1])
-                   for part in dump["objective"].split() if part.startswith("sigmoid:"))
+    # LambdaRank emits margins. Match the CPU wrapper's unit sigmoid,
+    # independent of the training loss's pairwise sigmoid parameter.
+    if dump["objective"].partition(" ")[0] == "lambdarank":
+        sigmoid = 1.0
+    else:
+        sigmoid = next(float(part.split(":", 1)[1])
+                       for part in dump["objective"].split() if part.startswith("sigmoid:"))
     return builder.commit(), zero_features, sigmoid

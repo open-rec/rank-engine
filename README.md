@@ -434,3 +434,13 @@ or missing entity fails the command. The output only contains aggregate counts.
 This read-only check covers fixed entity features. It excludes request context,
 live stream updates and inference hardware. Feature-space schema 3 records optional
 relative time and no-history encoders. Older sidecars keep their original transforms.
+
+### Serving replay rankers
+
+The LightGBM loader identifies the saved Booster objective and accepts
+single-output `binary` and `lambdarank` models. Load the matching feature
+sidecar with the existing `type=lightgbm` API. The LambdaRank load response
+includes `objective=lambdarank`. The response score is a unit sigmoid of
+the ranking margin for score fusion. It preserves ordering and has no
+click-probability calibration. The binary loader keeps its existing response
+and probability semantics. Other objectives fail activation.

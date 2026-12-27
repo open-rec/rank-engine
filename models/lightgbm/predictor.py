@@ -1,4 +1,4 @@
-"""LightGBM binary inference using nvForest and the original split semantics."""
+"""LightGBM binary and LambdaRank inference using nvForest and the original split semantics."""
 
 import threading
 

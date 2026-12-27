@@ -4,7 +4,7 @@ import torch
 
 from algorithm.rank.fm import FMModel
 from algorithm.rank.lr import LRModel
-from algorithm.rank.lightgbm import LightGBMBinaryModel
+from algorithm.rank.lightgbm import LightGBMBinaryModel, LightGBMRankModel
 from error_code import ErrorCode, ReException
 from proto import Model, UserItems
 from helpers import active_model, active_info, install_model, set_info
@@ -138,14 +138,15 @@ def test_load_endpoint_rejects_unknown_model_type():
     assert error.value.error_code is ErrorCode.INVALID_MODEL
 
 
-def test_load_and_score_lightgbm(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model_class", [LightGBMBinaryModel, LightGBMRankModel])
+def test_load_and_score_lightgbm(tmp_path, monkeypatch, model_class):
     pytest.importorskip("lightgbm")
     path = tmp_path / "lightgbm.txt"
-    checkpoint = LightGBMBinaryModel(
+    checkpoint = model_class(
         n_estimators=5, min_child_samples=1
     ).fit(
         np.array([[0, 0, 0, 0], [1, 1, 1, 1]], dtype=np.float32),
-        np.array([0, 1]),
+        np.array([0, 1]), np.array([1, 1]),
     )
     checkpoint.save(path)
     prepared = snapshot(4)
@@ -159,7 +160,10 @@ def test_load_and_score_lightgbm(tmp_path, monkeypatch):
 
     assert loaded["type"] == "lightgbm"
     assert loaded["device"] == "cpu"
-    assert 0 <= result["data"]["i1"] <= 1
+    if model_class is LightGBMRankModel:
+        assert loaded["objective"] == "lambdarank"
+    expected = checkpoint.predict_proba(np.array([[1, 2, 3, 4]], dtype=np.float32))
+    assert result["data"]["i1"] == pytest.approx(expected[0])
 
 
 def test_load_endpoint_maps_missing_checkpoint_to_model_not_found(monkeypatch):
