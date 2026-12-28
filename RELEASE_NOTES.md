@@ -1,9 +1,6 @@
-# rank-engine v0.2.3
+# rank-engine v0.2.5
 
-Part of the OpenRec v0.2.3 source distribution.
+- Separate model lifecycle, feature, deployment, API and testing guides.
+- Align the service version and CI dependency with OpenRec v0.2.5. The scoring interface and model formats remain unchanged.
 
-- Apply changed feature rows in the background and periodically rebuild the full snapshot. Incremental polling and refresh on a missing item are opt-in.
-- Support historical event-time snapshots and the four catalog 19 temporal features. Use the matching rec-algorithm package and fitted feature space with each model.
-- Expose snapshot refresh, garbage collection and thread switching metrics. Startup freezing, a custom GC threshold and a shorter interpreter switch interval are optional tuning controls. Test their effects under representative traffic.
-
-See the [component guide](README.md) for setup and configuration.
+For deployment and rollback, follow the [OpenRec v0.2.5 release notes](https://github.com/open-rec/openrec/blob/v0.2.5/RELEASE_NOTES.md).

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5 — 2026-12-29
+
+- Separate model lifecycle, feature, deployment, API and testing guides.
+- Align the service version and CI dependency with OpenRec v0.2.5. The scoring interface and model formats remain unchanged.
+
 ## 0.2.3 — 2026-12-28
 
 - Apply changed feature rows in the background and periodically rebuild the full snapshot. Incremental polling and refresh on a missing item are opt-in.
