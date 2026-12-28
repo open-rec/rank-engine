@@ -21,7 +21,10 @@ def test_activate_swaps_complete_snapshot():
     service.activate(value)
     assert service.get_user_feature_by_id("u").tolist() == [1.]
     assert service.get_item_feature_by_id("i").tolist() == [2.]
-    assert service.stats()["item"] == {
+    stats = service.stats()["item"]
+    assert stats.pop("snapshot_age_seconds") >= 0
+    assert service.stats()["user"]["snapshot_age_seconds"] is None
+    assert stats == {
         "users": 1, "candidates": 1, "dim": 2, "feature_file": "space.json"}
 
 
@@ -289,3 +292,83 @@ def test_training_and_redis_event_vectors_match_at_replay_cutoff(
         for key, vector in vectors.items():
             np.testing.assert_array_equal(actual[role][key], vector)
         assert actual[role]["cold"][2] == 1
+
+
+def test_stream_replay_ages_only_complete_past_buckets(monkeypatch):
+    from config import Config
+
+    monkeypatch.setattr(Config.SERVER, "REPLAY_EPOCH_SECONDS", 1000)
+    monkeypatch.setattr(Config.SERVER, "REPLAY_STREAM_SNAPSHOTS", True)
+    entities = pd.DataFrame([{"id": "u"}])
+    snapshot = {"entityId": "u", "asOfTime": 500, "sourceWatermark": 500,
+                "features": {"event_recency_seconds": 0, "event_last_time": 500,
+                             "event_expose_count_5m": 1},
+                "recentEventTimeCounts": {"500": 1},
+                "recentEventStats": {"500": {"count:expose": 1}}}
+
+    def merge(**changes):
+        return fresh_service()._merge_event_features(entities, {"u": dict(snapshot, **changes)})
+
+    assert merge().iloc[0].event_expose_count_5m == 0
+    assert merge().iloc[0].event_recency_seconds == 500
+    for changes in (dict(asOfTime=1000), dict(sourceWatermark=0),
+                    dict(recentEventStats={}), dict(recentEventTimeCounts={"1001": 1})):
+        with pytest.raises(ValueError, match="cutoff"):
+            merge(**changes)
+
+
+def test_freshness_batch_uses_full_request_and_ignores_supplied_fields():
+    from types import SimpleNamespace
+
+    from algorithm.feature.context_feature import candidate_freshness
+    from algorithm.feature.feature_catalog import FRESHNESS_FEATURES
+    from algorithm.feature.feature_space import FeatureSpace
+
+    from inference.batch import prepare_batch
+    from proto import UserItems
+
+    users = pd.DataFrame({"id": ["u", "v"], "event_count": [1, 2]})
+    items = pd.DataFrame({"id": ["a", "b"], "event_count": [5, 2]})
+    selection = {"user": ["user.event_count"], "candidate": ["item.event_count"],
+                 "context": list(FRESHNESS_FEATURES)}
+    space = FeatureSpace.for_model("lightgbm", "item", selection)
+    offline = candidate_freshness([0, 0, 0], [100000] * 3, [1, None, 99999])
+    space.fit(users, items, contexts=offline)
+    user_map, item_map = space.build_maps(users, items)
+    runtime = SimpleNamespace(info={}, dim=space.dim, snapshot={
+        "users": user_map, "items": item_map, "space": space,
+        "publication_times": {"a": "1", "b": "99999"}})
+    request = UserItems(user_id="u", item_ids=["a", "missing", "b"],
+                        context={"request_time": 100000},
+                        candidate_contexts={"a": {"freshness_rank_ratio": 99}})
+    batch = prepare_batch(request, runtime, None)
+    expected = space.transform_candidates(users.iloc[[0, 0]], items, contexts=offline.iloc[[0, 2]])
+    np.testing.assert_array_equal(batch.matrix(), expected.astype(np.float32))
+    assert batch.missing_scores == {"missing": 0.0}
+
+
+def test_full_scan_reads_bounded_batches_and_checks_nil(monkeypatch):
+    from unittest.mock import Mock
+
+    redis = Mock()
+    redis.scan_iter.return_value = iter([b"item:a", b"item:b", b"item:c"])
+    redis.mget_values.side_effect = [[b'{"id":"a"}', b'{"id":"b"}'], [None]]
+    redis.batch_get_values.return_value = [None]  # deleted between SCAN and read
+    monkeypatch.setattr("service.feature_service.get_redis_client", lambda: redis)
+    rows = fresh_service()._batch_load("item:*", batch_size=2)
+    assert list(rows.values()) == [{"id": "a"}, {"id": "b"}]
+    assert [call.args[0] for call in redis.mget_values.call_args_list] == [
+        ["item:a", "item:b"], ["item:c"]]
+    redis.batch_get_values.assert_called_once_with(["item:c"])
+
+
+def test_full_scan_rejects_non_string_key(monkeypatch):
+    from unittest.mock import Mock
+
+    redis = Mock()
+    redis.scan_iter.return_value = iter([b"item:bad"])
+    redis.mget_values.return_value = [None]
+    redis.batch_get_values.side_effect = RuntimeError("WRONGTYPE")
+    monkeypatch.setattr("service.feature_service.get_redis_client", lambda: redis)
+    with pytest.raises(RuntimeError, match="WRONGTYPE"):
+        fresh_service()._batch_load("item:*")

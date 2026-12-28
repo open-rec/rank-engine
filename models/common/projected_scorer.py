@@ -1,5 +1,6 @@
 """CPU inference projections tied to one immutable model/feature snapshot."""
 
+from copy import copy
 from itertools import islice
 
 import numpy as np
@@ -7,6 +8,7 @@ import torch
 
 from algorithm.rank.fm import FMModel
 from algorithm.rank.lr import LRModel
+from inference.rows import PatchedRows, lookup
 
 
 class ProjectedScorer:
@@ -49,6 +51,32 @@ class ProjectedScorer:
             offset += width
         self.dynamic_offset = offset
 
+    def updated(self, snapshot, touched):
+        """Reuse immutable blocks and project only the rows that changed."""
+        replacement = copy(self)
+        replacement.blocks = self.blocks.copy()
+        offset = 0
+        space = snapshot["space"]
+        for name, width in (("users", space.user_width), ("items", space.item_width),
+                            ("sessions", space.session_width)):
+            if name in touched:
+                rows = snapshot[name]
+                changed = [key for key in touched[name] if key in rows]
+                indices, previous = self.blocks[name]
+                # The immutable index stores offsets into the dense base.
+                # For changed rows store the projection itself instead. Never
+                # compact the full matrix or reuse a slot from an older request.
+                updates = {}
+                if changed:
+                    matrix = np.asarray([rows[key] for key in changed], dtype=np.float32)
+                    if matrix.shape != (len(changed), width):
+                        raise ValueError("incremental projection width mismatch")
+                    updates = {key: row.copy() for key, row in zip(changed, self._project(matrix, offset))}
+                ids = PatchedRows(indices, touched[name], updates)
+                replacement.blocks[name] = (ids, previous)
+            offset += width
+        return replacement
+
     def _project(self, matrix, offset):
         end = offset + matrix.shape[1]
         linear = matrix @ self.weight[offset:end]
@@ -61,12 +89,33 @@ class ProjectedScorer:
     def _shared(self, name, identity):
         indices, values = self.blocks[name]
         index = indices.get(identity)
-        return self.zero if index is None else values[index]
+        if index is None:
+            return self.zero
+        return values[index] if isinstance(index, int) else index
 
-    def score(self, user_id, candidate_ids, session_id, dynamic_parts):
+    def candidates(self, candidate_ids):
+        return lookup(self.blocks["items"][0], candidate_ids)
+
+    def score(self, user_id, candidate_ids, session_id, dynamic_parts, candidates=None):
         indices, values = self.blocks["items"]
+        if candidates is None:
+            candidates = self.candidates(candidate_ids)
         # Advanced indexing gives this request its own writable array.
-        projected = values[[indices[identity] for identity in candidate_ids]]
+        if isinstance(indices, PatchedRows):
+            offsets = []
+            changed = []
+            for i, row in enumerate(candidates):
+                if isinstance(row, int):
+                    offsets.append(row)
+                else:
+                    offsets.append(0)
+                    changed.append(i)
+            projected = (values[offsets] if len(values) else
+                         np.empty((len(offsets), self.width), dtype=np.float32))
+            if changed:
+                projected[changed] = [candidates[i] for i in changed]
+        else:
+            projected = values[candidates]
         projected += self._shared("users", user_id)
         projected += self._shared("sessions", session_id)
         if dynamic_parts:

@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 
 import numpy as np
+from algorithm.feature.feature_catalog import FRESHNESS_FEATURES
+from algorithm.feature.context_feature import materialize_request_context, request_freshness
+
+from inference.rows import lookup
 
 
 @dataclass
@@ -16,14 +20,18 @@ class InferenceBatch:
     candidate_ids: list
     dynamic_parts: list
     missing_scores: dict
+    projection: object = None
 
     def matrix(self):
-        item_width = self.candidate_features[0].size
+        items = self.candidate_features
+        if self.projection is not None:
+            items = lookup(self.snapshot["items"], self.candidate_ids)
+        item_width = items[0].size
         user_width = (self.space.user_width if self.space is not None
                       else self.dim - item_width)
         if self.user_features is None:
             self.user_features = np.zeros(user_width, dtype=np.float32)
-        parts = [self.user_features, np.asarray(self.candidate_features, dtype=np.float32)]
+        parts = [self.user_features, np.asarray(items, dtype=np.float32)]
         if self.space is not None:
             session = self.snapshot.get("sessions", {}).get(self.request.session_id)
             if session is None:
@@ -44,7 +52,13 @@ class InferenceBatch:
 
 
 def uses_candidate_context(space):
-    return space is not None and (space.context_width or space.interaction_width)
+    """Does the scorer need per-candidate payloads from the caller?"""
+    if space is None or not (space.context_width or space.interaction_width):
+        return False
+    if space.interaction_width:
+        return True
+    # A compact request already includes the clock and ordered candidate IDs.
+    return any(column.feature_id not in FRESHNESS_FEATURES for column in space.context_columns)
 
 
 def prepare_batch(request, runtime, feature_service):
@@ -59,44 +73,54 @@ def prepare_batch(request, runtime, feature_service):
             request.user_id, namespace=target_type
         )
     )
-    candidate_features = []
+    projection = getattr(getattr(runtime, "executor", None), "projected", None)
+    if projection is not None:
+        # The projection already contains the exact set of live candidates.
+        # Filter on it once instead of looking up feature vectors we never use.
+        candidates = projection.candidates(candidate_ids)
+    elif snapshot is not None:
+        candidates = lookup(snapshot["items"], candidate_ids)
+    else:
+        get = (feature_service.get_item_feature_by_id if target_type == "item"
+               else feature_service.get_candidate_user_feature_by_id)
+        candidates = list(map(get, candidate_ids))
     item_score_map = {}
-    hit_items = []
-    hit_positions = []
-    for position, item_id in enumerate(candidate_ids):
-        item_features = (
-            snapshot["items"].get(item_id)
-            if snapshot is not None
-            else (
-                feature_service.get_item_feature_by_id(item_id)
-                if target_type == "item"
-                else feature_service.get_candidate_user_feature_by_id(
-                    item_id
-                )
+    if all(row is not None for row in candidates):
+        hit_items = candidate_ids
+        hit_positions = slice(None)
+        candidate_features = candidates
+    else:
+        hit_items, hit_positions, candidate_features = [], [], []
+        for position, (item_id, row) in enumerate(zip(candidate_ids, candidates)):
+            if row is None:
+                item_score_map[item_id] = 0.0
+                continue
+            candidate_features.append(row)
+            hit_items.append(item_id)
+            hit_positions.append(position)
+    dynamic_parts = []
+    if hit_items and space is not None and (space.context_width or space.interaction_width):
+        # Derive freshness on the full list before dropping absent candidates.
+        derived = {}
+        if any(column.feature_id in FRESHNESS_FEATURES for column in space.context_columns):
+            publications = snapshot["publication_times"]
+            derived = request_freshness(
+                request.context.get("request_time"), lookup(publications, candidate_ids)
             )
-        )
-        if item_features is None:
-            item_score_map[item_id] = 0.0
-            continue
-        candidate_features.append(item_features)
-        hit_items.append(item_id)
-        hit_positions.append(position)
-    if hit_items:
-        dynamic_parts = []
         if uses_candidate_context(space):
-            from algorithm.feature.context_feature import materialize_request_context
-            # Positions and counts refer to the full request, including
-            # missing candidates. Encode all hit rows in one batch.
             contexts = materialize_request_context(
-                request.context, candidate_ids,
-                request.context.get("request_time"),
-                request.candidate_contexts,
-            ).iloc[hit_positions]
+                request.context, candidate_ids, request.context.get("request_time"), request.candidate_contexts
+            )
+            for key, values in derived.items():
+                contexts[key] = values
+            contexts = contexts.iloc[hit_positions]
             if space.context_width:
                 dynamic_parts.append(space.transform_contexts(contexts))
             if space.interaction_width:
                 dynamic_parts.append(space.transform_interactions(contexts))
+        else:
+            dynamic_parts.append(space.transform_dense_context(derived)[hit_positions])
     return InferenceBatch(
         request, runtime.dim, snapshot, space, user_features,
-        candidate_features, hit_items, dynamic_parts if hit_items else [], item_score_map,
+        candidate_features, hit_items, dynamic_parts, item_score_map, projection,
     )

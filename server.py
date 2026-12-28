@@ -1,6 +1,12 @@
+import asyncio
+import gc
 import logging
 import os
+import sys
+import threading
 import time
+from contextlib import asynccontextmanager
+from functools import cache
 from typing import Literal
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
@@ -16,6 +22,8 @@ from prometheus_client import (
 )
 
 from config import Config
+from service.latency import monitor
+from service import feature_delta
 from error_code import ErrorCode, ReException
 from proto import Model, ReResponse, ScoreResponse, UserItems
 from service.feature_service import FeatureService
@@ -23,7 +31,57 @@ from service.model_service import ModelService
 from service.inference_service import CandidateContextRequired, InferenceService
 from util.redis_util import get_redis_client
 
-app = FastAPI(title="OpenRec Rank Engine", version="0.2.2")
+
+def startup():
+    model_service.startup()
+
+
+@cache
+def freeze_startup_objects():
+    # CPython may have a nonempty permanent generation before the first import.
+    # Extend it once per worker. A global unfreeze would also release objects
+    # frozen by the interpreter or the embedding application.
+    gc.collect()
+    gc.freeze()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    thresholds = gc.get_threshold()
+    interval = sys.getswitchinterval()
+    switch_ms = Config.SERVER.THREAD_SWITCH_MS
+    worker = None
+    stop = threading.Event()
+    task = asyncio.create_task(monitor())
+    try:
+        if switch_ms:
+            sys.setswitchinterval(switch_ms / 1000)
+        if Config.SERVER.GC_THRESHOLD > 0:
+            gc.set_threshold(Config.SERVER.GC_THRESHOLD, *thresholds[1:])
+        if Config.SERVER.GC_FREEZE_STARTUP:
+            freeze_startup_objects()
+        startup()
+        if feature_delta.enabled():
+            worker = threading.Thread(target=model_service.poll_deltas, args=(stop,),
+                                      name="feature-deltas", daemon=True)
+            worker.start()
+        yield
+    finally:
+        stop.set()
+        if worker and worker.is_alive():
+            await asyncio.to_thread(worker.join)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if Config.SERVER.GC_THRESHOLD > 0:
+            gc.set_threshold(*thresholds)
+        if switch_ms:
+            sys.setswitchinterval(interval)
+
+
+app = FastAPI(title="OpenRec Rank Engine", version="0.2.3", lifespan=lifespan)
+Gauge("openrec_rank_thread_switch_seconds", "Python worker thread switch interval").set_function(
+    sys.getswitchinterval
+)
 feature_service = FeatureService()
 model_service = ModelService(feature_service)
 inference_service = InferenceService(model_service, feature_service)
@@ -42,6 +100,10 @@ model_loaded = Gauge(
 )
 models_loaded = Gauge(
     "openrec_rank_models_loaded", "Loaded models by target", ["target_type"]
+)
+snapshot_age = Gauge(
+    "openrec_rank_feature_snapshot_age_seconds", "Age of the active in-memory feature snapshot",
+    ["target_type"],
 )
 business_errors = Counter(
     "openrec_rank_business_errors",
@@ -68,9 +130,10 @@ async def observe_request(request: Request, call_next):
     finally:
         path = request_path(request)
         request_count.labels(request.method, path, status).inc()
-        request_latency.labels(request.method, path).observe(
-            time.monotonic() - started
-        )
+        elapsed = time.monotonic() - started
+        request_latency.labels(request.method, path).observe(elapsed)
+        if elapsed >= .3:
+            logging.warning("rank_slow_http path=%s status=%s seconds=%.3f", path, status, elapsed)
 
 
 @app.get("/metrics")
@@ -79,6 +142,9 @@ def metrics():
         model_loaded.set(int(model_service.current("item") is not None))
         for target in ("item", "user"):
             models_loaded.labels(target).set(int(model_service.current(target) is not None))
+        for target, stats in feature_service.stats().items():
+            age = stats["snapshot_age_seconds"]
+            snapshot_age.labels(target).set(age if age is not None else float("nan"))
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -119,11 +185,6 @@ async def unknown_exception_handler(request: Request, exception: Exception):
             message=ErrorCode.UNKNOWN_ERROR.message,
         ).to_dict(),
     )
-
-
-@app.on_event("startup")
-def startup():
-    model_service.startup()
 
 
 @app.get("/")

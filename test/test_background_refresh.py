@@ -86,3 +86,36 @@ def test_clean_during_refresh_does_not_reactivate_removed_model(monkeypatch):
     monkeypatch.setattr(server.feature_service, 'activate', activations.append)
     server.model_service.refresh_features('item', force=True)
     assert activations == []
+
+
+def test_item_misses_coalesce_and_respect_replay_and_disabled_refresh(monkeypatch):
+    import time
+    active = LRModel(2)
+    active.feature_snapshot = {
+        'users': {'u': np.array([1.0])}, 'items': {},
+        'feature_file': 'features.json', 'loaded_at': time.monotonic() - 20,
+    }
+    install_model(active, target="item")
+    monkeypatch.setattr(server.Config.MODEL, 'FEATURE_REFRESH_SECONDS', 300)
+    monkeypatch.setattr(server.Config.MODEL, 'FEATURE_MISS_REFRESH_SECONDS', 10)
+    monkeypatch.setattr(server.Config.SERVER, 'REPLAY_EPOCH_SECONDS', 1000)
+    calls = []
+    def refresh(target, *, missing=False):
+        calls.append((target, missing))
+        return True
+    monkeypatch.setattr(server.model_service, 'refresh_features', refresh)
+    assert server.model_service._refresh_interval('item', True) == 300
+    monkeypatch.setattr(server.Config.SERVER, 'REPLAY_EPOCH_SECONDS', 0)
+    assert server.model_service._refresh_interval('user', True) == 300
+    assert server.model_service._refresh_interval('item', False) == 300
+    assert server.model_service._refresh_interval('item', True) == 10
+    for _ in range(10):
+        result = server.score(UserItems(user_id='u', item_ids=['new']))
+        assert result['data'] == {'new': 0.0}
+    with server.model_service.refresh_lock:
+        worker = server.model_service.refresh_workers.get('item')
+    if worker:
+        worker.join(5)
+    assert calls == [('item', True)]
+    monkeypatch.setattr(server.Config.MODEL, 'FEATURE_REFRESH_SECONDS', 0)
+    assert server.model_service._refresh_interval('item', True) == 0

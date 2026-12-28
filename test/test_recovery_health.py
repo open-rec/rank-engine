@@ -264,6 +264,7 @@ def test_http_200_business_failures_are_counted(monkeypatch, client):
 def test_metrics_report_each_target(client):
     install_model(LRModel(4), target="user")
     body = client.get("/metrics").text
+    assert "openrec_rank_gc_frozen_objects " in body
     assert 'openrec_rank_models_loaded{target_type="user"} 1.0' in body
     assert 'openrec_rank_models_loaded{target_type="item"} 0.0' in body
 

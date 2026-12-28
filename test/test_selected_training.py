@@ -81,10 +81,11 @@ def test_subset_requires_publish_and_preserves_encoding(
     )
     values = {
         "user:*": dict(enumerate(users_frame.to_dict("records"))),
-        "item:*": {0: candidate},
         "feature:user:*": {},
-        "feature:item:*": {},
     }
+    # A user target must load and score without either item keyspace.
+    if target == "item":
+        values.update({"item:*": {0: candidate}, "feature:item:*": {}})
     monkeypatch.setattr(
         server.feature_service,
         "_batch_load",

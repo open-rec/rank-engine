@@ -11,7 +11,7 @@ with retrieval scores. The FastAPI service listens on port `8123` and serves PyT
 and LightGBM models trained by [rec-algorithm](https://github.com/open-rec/rec-algorithm).
 Standalone bypasses this service by default.
 
-[OpenRec quick start](https://github.com/open-rec/openrec#quick-start) · [Start](#start) · [Scoring API](#api) · [Models](#models) · [v0.2.2 release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/open-rec/openrec/discussions/categories/q-a)
+[OpenRec quick start](https://github.com/open-rec/openrec#quick-start) · [Start](#start) · [Scoring API](#api) · [Models](#models) · [v0.2.3 release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/open-rec/openrec/discussions/categories/q-a)
 
 ## how it fits in
 
@@ -63,6 +63,91 @@ owns its source-user vectors, candidate vectors, FeatureSpace, dimension, and re
 loading or refreshing one model cannot change the other's encoding. `/health` reports both under
 `features.item` and `features.user`. If automatic loading starts before Redis has data, the first
 score request retries it.
+
+For fast-changing inventories, set `FEATURE_MISS_REFRESH_SECONDS` to a positive
+minimum interval shorter than `FEATURE_REFRESH_SECONDS`. When an item candidate
+is absent from the snapshot the request returns its normal missing score of
+zero and can schedule an earlier background refresh. Concurrent misses share
+one worker per target per process. This rebuilds the entire item snapshot.
+Check refresh time, Redis load and memory headroom before shortening the
+interval. Changes to known items use the ordinary interval. The default
+miss interval is zero. A fixed replay clock disables early refresh and
+`FEATURE_REFRESH_SECONDS=0` disables both automatic paths.
+
+### Incremental Redis refresh
+
+For a Cluster deployment with the matching data-processor, set
+`FEATURE_DELTA_SECONDS=1` on both services. Start the streaming job first.
+Leave `FEATURE_REFRESH_SECONDS=300` and `FEATURE_MISS_REFRESH_SECONDS=0`
+for an initial trial. A smaller positive interval such as `0.25` reduces
+the time between polls and adds CPU work under continuous writes. The
+poller waits for this interval after each pass. The default is zero.
+A fixed replay clock or `FEATURE_REFRESH_SECONDS=0` disables polling.
+
+Each process captures the Redis Stream position before loading the
+catalog. It reads up to 4,096 entries per target per pass, deduplicates
+IDs and fetches the latest data for changed entities. Only changed rows
+are encoded and projected. Each version shares the last full snapshot and
+keeps the latest edits by ID. Large patches split across 4,096 buckets
+and copy only touched buckets. Deleted base IDs carry a tombstone until
+reconciliation. LR and FM retain the dense base matrix and store individual
+updated projections, so removal never moves unrelated rows. Active requests
+retain their original snapshot. A trimmed cursor triggers a full rebuild. On a failed
+patch the process retains its cursor and retries. Full refresh still
+ages untouched time windows and picks up direct writes outside the stream.
+During a full scan, the service fetches up to 500 string keys per Redis
+`MGET`. It retries a batch with individual pipelined reads on a nil result
+to distinguish a concurrent deletion from a key with the wrong type.
+User-to-user ranking builds both sides from the same user data, so it skips
+the item and item-feature scans.
+
+Each namespace in `/health` exposes `snapshot_age_seconds` since the last
+full activation. `delta_age_seconds` measures time since the last published
+batch and can grow while idle. Monitor `openrec_rank_delta_batches_total`
+by result, `openrec_rank_delta_entities_total` and
+`openrec_rank_delta_seconds`. A nonzero score may precede a click update.
+Measure convergence with an article whose score changes on click.
+
+Allow memory for the base, edited rows, in-flight requests and periodic
+full rebuilds. Memory use depends on the number of distinct IDs changed
+since the last rebuild. Repeated changes to the same ID replace its patch.
+The distribution's `benchmark/run_feature_refresh.sh` exercises both
+individual publications and HTTP scoring during concurrent writes.
+
+### Latency diagnostics
+
+The `openrec_rank_event_loop_lag_seconds` histogram records delay beyond
+a 50 ms heartbeat. `openrec_rank_gc_pause_seconds` records Python GC time
+by generation. Warnings mark delays of at least 100 ms and HTTP requests
+of at least 300 ms. `RANK_GC_THRESHOLD=7000` is an optional experiment
+that changes the first Python GC threshold while the app runs. Test peak
+memory and collection times before adopting it. Zero preserves runtime defaults.
+
+`RANK_GC_FREEZE_STARTUP=true` runs a full Python collection immediately before
+model startup and moves the remaining tracked objects into the permanent generation.
+Subsequent collections skip the imported libraries and application scaffolding.
+Models, refreshed snapshots and requests created afterwards remain eligible for
+cyclic collection. This option is process-wide. Cycles involving frozen objects
+may persist until the process exits. A worker extends the permanent generation
+only once, even if application startup is retried. It never unfreezes objects
+that the interpreter or other libraries may have frozen. Restart the worker to
+disable the option. Keep the default off in shared interpreters. The `openrec_rank_gc_frozen_objects` gauge shows the
+process-wide permanent generation size. Compare pause histograms, rank fallbacks and RSS
+under the same traffic and refresh schedule before enabling it.
+
+`RANK_THREAD_SWITCH_MS=1` asks CPython to give other Python threads a
+chance to run more often during feature rebuilds and model loads. The
+setting applies to the whole worker process. Zero preserves the interpreter's
+interval. Positive values are whole milliseconds from 1 to 5. The worker
+restores the previous interval on shutdown or startup failure. Check the
+effective value in `openrec_rank_thread_switch_seconds`. Shorter intervals
+can increase scheduling overhead. Compare scoring latency, load and refresh
+duration, and CPU use on your workload before enabling this option.
+
+`/metrics` exposes `openrec_rank_feature_snapshot_age_seconds`,
+`openrec_rank_background_refresh_total` by result and the
+`openrec_rank_background_refresh_seconds` histogram. Snapshot age measures
+time in memory. Measure event-to-score delay with a timestamped probe.
 
 ## cluster mode
 
@@ -345,7 +430,12 @@ Train a checkpoint with `rec-algorithm`, or use the generated example-fixture bo
 | `MODEL_ROOT` | `/models` | model artifact root |
 | `MODEL_STATE_DIR` | `${MODEL_ROOT}/active` | durable per-target recovery records; must be writable and survive restarts |
 | `MODEL_DEVICE` | `auto` | inference device: `auto`, `cuda`, `cuda:0`, or `cpu` |
-| `FEATURE_REFRESH_SECONDS` | `300` | Redis feature cache refresh interval; `0` disables |
+| `FEATURE_REFRESH_SECONDS` | `300` | Full refresh interval in seconds. Zero disables automatic refresh |
+| `FEATURE_MISS_REFRESH_SECONDS` | `0` | Optional early full refresh on a missing item |
+| `FEATURE_DELTA_SECONDS` | `0` | Change stream polling interval in seconds, including fractions |
+| `RANK_GC_THRESHOLD` | `0` | Optional Python generation zero threshold |
+| `RANK_GC_FREEZE_STARTUP` | `false` | Freeze tracked startup objects before model loading |
+| `RANK_THREAD_SWITCH_MS` | `0` | CPython thread switch interval in ms. Zero keeps the current interval |
 
 `rec-server` reaches this service via `rank.host` / `rank.port` in its
 `application-cluster.properties`, defaulting to `127.0.0.1:8123`.
@@ -414,6 +504,13 @@ snapshot. The service checks the Redis feature snapshots against this cutoff and
 recency, rolling windows and content age at that time. Health reports `replay_epoch_seconds`
 (zero in live mode). In replay mode model metadata includes SHA-256 digests of the loaded
 checkpoint and feature sidecar. Use an isolated model state directory for each family.
+
+For an hourly Flink replay, also set `OPENREC_REPLAY_STREAM_SNAPSHOTS=true`
+and use the producer's event-time mode. Pause ingestion before the decision,
+wait for projection, and load a fresh snapshot at each new clock. Last event,
+watermark and snapshot time must agree and precede the request. Retained
+buckets are aged at request time. A zero-history bootstrap vector remains
+valid. Snapshot mode without this flag still requires the exact cutoff.
 
 ## Check training and serving features at a replay cutoff
 

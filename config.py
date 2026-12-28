@@ -1,8 +1,23 @@
+import math
 import os
 
 
 def _int(name, default):
     return int(os.getenv(name, str(default)))
+
+
+def delta_interval():
+    seconds = float(os.getenv("FEATURE_DELTA_SECONDS", "0"))
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("FEATURE_DELTA_SECONDS must be finite and non-negative")
+    return seconds
+
+
+def thread_switch_ms():
+    value = _int("RANK_THREAD_SWITCH_MS", 0)
+    if not 0 <= value <= 5:
+        raise ValueError("RANK_THREAD_SWITCH_MS must be 0 (unchanged) or 1 to 5 ms")
+    return value
 
 
 class RedisConfig(object):
@@ -25,9 +40,15 @@ def replay_epoch():
 
 class ServerConfig(object):
     REPLAY_EPOCH_SECONDS = replay_epoch()
+    REPLAY_STREAM_SNAPSHOTS = os.getenv(
+        "OPENREC_REPLAY_STREAM_SNAPSHOTS", ""
+    ).lower() == "true"
     HOST = os.getenv("RANK_HOST", "0.0.0.0")
     PORT = _int("RANK_PORT", 8123)
     WORKERS = _int("RANK_WORKERS", 1)
+    GC_THRESHOLD = _int("RANK_GC_THRESHOLD", 0)
+    GC_FREEZE_STARTUP = os.getenv("RANK_GC_FREEZE_STARTUP", "false").lower() == "true"
+    THREAD_SWITCH_MS = thread_switch_ms()
 
 
 class ModelConfig(object):
@@ -42,6 +63,8 @@ class ModelConfig(object):
     REQUIRED = os.getenv("MODEL_REQUIRED", "false").lower() == "true"
     DEVICE = os.getenv("MODEL_DEVICE", "auto").lower()
     FEATURE_REFRESH_SECONDS = _int("FEATURE_REFRESH_SECONDS", 300)
+    FEATURE_DELTA_SECONDS = delta_interval()
+    FEATURE_MISS_REFRESH_SECONDS = _int("FEATURE_MISS_REFRESH_SECONDS", 0)
 
 
 class Config(object):

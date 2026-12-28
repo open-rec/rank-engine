@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 — 2026-12-28
+
+- Apply changed feature rows in the background and periodically rebuild the full snapshot. Incremental polling and refresh on a missing item are opt-in.
+- Support historical event-time snapshots and the four catalog 19 temporal features. Use the matching rec-algorithm package and fitted feature space with each model.
+- Expose snapshot refresh, garbage collection and thread switching metrics. Startup freezing, a custom GC threshold and a shorter interpreter switch interval are optional tuning controls. Test their effects under representative traffic.
+
 ## 0.2.2 — 2026-12-27
 
 - Serialize typed score batches and verify the active model snapshot when receiving compact requests from rec-server. Full requests remain available for models that require context.

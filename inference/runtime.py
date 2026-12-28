@@ -11,11 +11,17 @@ class BatchExecutor:
         self.predictor = predictor
         self.projected = projected
 
+    def updated(self, snapshot, touched):
+        if self.projected is None or not touched:
+            return self
+        return BatchExecutor(self.predictor, self.projected.updated(snapshot, touched))
+
     def score(self, batch):
         if self.projected is not None:
             return self.projected.score(
                 batch.request.user_id, batch.candidate_ids,
                 batch.request.session_id, batch.dynamic_parts,
+                batch.candidate_features if batch.projection is self.projected else None,
             )
         return self.predictor.predict(batch.matrix())
 

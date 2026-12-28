@@ -13,11 +13,36 @@ import torch
 
 from algorithm.utils.file_util import resolve_feature_file
 from backends.torch_backend import select_device
+from prometheus_client import Counter, Histogram
+
 from config import Config
 from error_code import ErrorCode, ReException
 from inference.runtime import ModelRuntime
 from models.registry import MODEL_REGISTRY
 from proto import Model
+from service import feature_delta
+from util.redis_util import get_redis_client
+
+
+refresh_results = Counter(
+    "openrec_rank_background_refresh", "Background feature refresh attempts",
+    ["target_type", "result"],
+)
+refresh_duration = Histogram(
+    "openrec_rank_background_refresh_seconds", "Time spent refreshing a feature snapshot",
+    ["target_type"],
+)
+
+
+delta_outcomes = Counter(
+    "openrec_rank_delta_batches", "Redis change stream polls", ["target_type", "result"]
+)
+delta_duration = Histogram(
+    "openrec_rank_delta_seconds", "Incremental feature publication time", ["target_type"]
+)
+delta_keys = Counter(
+    "openrec_rank_delta_entities", "Distinct changed IDs published per batch", ["target_type"]
+)
 
 
 class ModelService:
@@ -157,9 +182,7 @@ class ModelService:
             raise ReException(ErrorCode.INVALID_MODEL)
         with self.load_lock:
             feature_file = info.feature or resolve_feature_file(info.model)
-            snapshot = self.feature_service.prepare_all_features(
-                str(feature_file) if feature_file else None
-            )
+            snapshot = self._prepare_snapshot(str(feature_file) if feature_file else None)
             target = snapshot.get("target_type", "item")
             if target not in ("item", "user") or (expected_target and target != expected_target):
                 raise ValueError("feature space target does not match requested model")
@@ -195,16 +218,75 @@ class ModelService:
                 self.runtimes[target] = runtime
             return metadata
 
-    def refresh_features(self, target, force=False):
+    def _prepare_snapshot(self, feature_file):
+        cursor = feature_delta.position() if feature_file and feature_delta.enabled() else None
+        prepared = self.feature_service.prepare_all_features(feature_file)
+        if cursor is not None:
+            prepared["change_cursor"] = cursor
+        return prepared
+
+    def refresh_delta(self, target):
+        """The cursor and all affected feature blocks become visible in one publication."""
+        if not feature_delta.enabled():
+            return "disabled"
+        with self.load_lock:
+            active = self.current(target)
+            snapshot = active.snapshot if active is not None else None
+            if not snapshot or "change_cursor" not in snapshot:
+                return "disabled"
+            client = get_redis_client().client
+            try:
+                cursor, changed = feature_delta.changes(client, snapshot["change_cursor"])
+            except feature_delta.StreamGap:
+                # A backlog exceeding the retention window requires a full reconciliation.
+                return "recovered" if self.refresh_features(target, force=True) else "skipped"
+            if not changed:
+                return "idle"
+            prepared, touched = feature_delta.prepare(self.feature_service, snapshot, client, changed, cursor)
+            update = getattr(active.executor, "updated", None)
+            executor = (update(prepared, touched) if update else
+                        active.definition.prepare(active.loaded, prepared))
+            replacement = ModelRuntime(active.loaded, active.definition, prepared, executor, active.info)
+            with self.model_lock:
+                if self.runtimes.get(target) is not active:
+                    return "skipped"
+                self.feature_service.activate(prepared)
+                self.runtimes[target] = replacement
+            delta_keys.labels(target).inc(sum(len(ids) for ids in changed.values()))
+            return "published"
+
+    def poll_deltas(self, stop):
+        """One background thread per process, independent of the request and asyncio pools."""
+        while not stop.wait(Config.MODEL.FEATURE_DELTA_SECONDS):
+            for target in self.feature_service.NAMESPACES:
+                if stop.is_set():
+                    return
+                try:
+                    with delta_duration.labels(target).time():
+                        result = self.refresh_delta(target)
+                except Exception:
+                    logging.exception("incremental feature refresh failed for %s", target)
+                    result = "error"
+                delta_outcomes.labels(target, result).inc()
+
+    @staticmethod
+    def _refresh_interval(target, missing):
+        interval = Config.MODEL.FEATURE_REFRESH_SECONDS
+        early = Config.MODEL.FEATURE_MISS_REFRESH_SECONDS
+        if missing and target == "item" and early > 0 and not Config.SERVER.REPLAY_EPOCH_SECONDS:
+            return min(interval, early)
+        return interval
+
+    def refresh_features(self, target, force=False, *, missing=False):
         with self.load_lock:
             active = self.current(target)
             snapshot = active.snapshot if active is not None else None
             if snapshot is None or not snapshot.get("feature_file"):
                 return
-            seconds = Config.MODEL.FEATURE_REFRESH_SECONDS
+            seconds = self._refresh_interval(target, missing)
             if not force and (seconds <= 0 or time.monotonic() - snapshot.get("loaded_at", 0) < seconds):
                 return
-            prepared = self.feature_service.prepare_all_features(snapshot["feature_file"])
+            prepared = self._prepare_snapshot(snapshot["feature_file"])
             if prepared["dim"] != active.dim:
                 raise ValueError("refreshed features do not match model dimension")
             executor = active.definition.prepare(active.loaded, prepared)
@@ -215,11 +297,12 @@ class ModelService:
                     return
                 self.feature_service.activate(prepared)
                 self.runtimes[target] = replacement
+            return True
 
-    def schedule_feature_refresh(self, target):
+    def schedule_feature_refresh(self, target, *, missing=False):
         active = self.current(target)
         snapshot = active.snapshot if active is not None else None
-        seconds = Config.MODEL.FEATURE_REFRESH_SECONDS
+        seconds = self._refresh_interval(target, missing)
         now = time.monotonic()
         if (not snapshot or not snapshot.get("feature_file") or seconds <= 0
                 or now - snapshot.get("loaded_at", 0) < seconds):
@@ -228,14 +311,23 @@ class ModelService:
             if target in self.refresh_workers:
                 return
             previous, attempted_at = self.refresh_attempts.get(target, (None, 0))
-            if previous is active and now - attempted_at < seconds:
+            # Delta publications share the loaded model and full-refresh timestamp.
+            # A busy stream must not defeat backoff or pin a superseded snapshot.
+            generation = (id(active.loaded), snapshot.get("loaded_at", 0))
+            if previous == generation and now - attempted_at < seconds:
                 return
-            self.refresh_attempts[target] = (active, now)
+            self.refresh_attempts[target] = (generation, now)
 
             def refresh():
                 try:
-                    self.refresh_features(target)
+                    with refresh_duration.labels(target).time():
+                        if missing:
+                            updated = self.refresh_features(target, missing=True)
+                        else:
+                            updated = self.refresh_features(target)
+                    refresh_results.labels(target, "success" if updated else "skipped").inc()
                 except Exception:
+                    refresh_results.labels(target, "error").inc()
                     logging.exception("feature refresh failed; retaining last usable snapshot")
                 finally:
                     with self.refresh_lock:

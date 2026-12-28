@@ -6,10 +6,11 @@ import re
 
 import numpy as np
 import pandas as pd
+from algorithm.feature.content_feature import epoch_seconds
 from algorithm.feature.item_feature import ItemFeature
 from algorithm.feature.user_feature import UserFeature
 from algorithm.feature.feature_space import FeatureSpace
-from algorithm.feature.feature_catalog import FeatureCatalog
+from algorithm.feature.feature_catalog import FRESHNESS_FEATURES, FeatureCatalog
 
 from config import Config
 from sugar import singleton
@@ -65,11 +66,12 @@ class FeatureService(object):
             if space and space.feature_definitions is not None
             else None
         )
+        target_type = space.target_type if space else "item"
         user_feature = self.load_user_feature(accepted_catalog)
-        item_feature = self.load_item_feature(accepted_catalog)
+        # User-to-user ranking takes both sides from the same user snapshot.
+        item_feature = self.load_item_feature(accepted_catalog) if target_type == "item" else None
         session_rows = (self._load_session_features(accepted_catalog)
                         if space and space.session_columns else pd.DataFrame())
-        target_type = space.target_type if space else "item"
         if user_feature.users.empty or (
             target_type == "item" and item_feature.items.empty
         ):
@@ -120,7 +122,11 @@ class FeatureService(object):
             if not session_rows.empty and space.session_columns:
                 session_map = space._build_map(
                     session_rows, space.transform_sessions(session_rows))
+            publication_times = {}
+            if set(space.selection.get("context", ())).intersection(FRESHNESS_FEATURES):
+                publication_times = dict(zip(candidates["id"].astype(str), epoch_seconds(candidates["pub_time"])))
             return {
+                "publication_times": publication_times,
                 "users": user_map,
                 "items": item_map,
                 "sessions": session_map,
@@ -192,7 +198,9 @@ class FeatureService(object):
             raise ValueError("unsupported feature namespace: %s" % namespace)
         with self.lock:
             activated = dict(snapshot)
-            activated["loaded_at"] = time.monotonic()
+            # A patch leaves the full-refresh clock unchanged so stale time windows still age out.
+            if not activated.get("loaded_at"):
+                activated["loaded_at"] = time.monotonic()
             self.namespaces[namespace] = activated
 
     @staticmethod
@@ -202,7 +210,11 @@ class FeatureService(object):
         batch_keys = []
 
         def update_key_values(keys):
-            values = redis_client.batch_get_values(keys)
+            values = redis_client.mget_values(keys)
+            if None in values:
+                # MGET also returns nil for non-string keys. Preserve GET's
+                # wrong-type failure so a corrupt snapshot cannot go live.
+                values = redis_client.batch_get_values(keys)
             for key, value in zip(keys, values):
                 try:
                     key_values[key] = json.loads(value.decode("utf-8"))
@@ -278,8 +290,28 @@ class FeatureService(object):
             snapshot_sha = snapshot.get("catalogSha256")
             snapshot_version = snapshot.get("catalogVersion")
             epoch = Config.SERVER.REPLAY_EPOCH_SECONDS
-            if epoch and int(snapshot.get("asOfTime") or 0) != epoch:
-                raise ValueError("feature snapshot does not match replay cutoff")
+            if epoch:
+                as_of = int(snapshot.get("asOfTime") or 0)
+                if Config.SERVER.REPLAY_STREAM_SNAPSHOTS:
+                    # Bootstrap emits a zero vector even for never-exposed items.
+                    if (0 < as_of <= epoch and features.get("event_last_time") == 0
+                            and not any(features.values()) and not string_features
+                            and not snapshot.get("recentEventStats")
+                            and not snapshot.get("recentEventTimeCounts")):
+                        rows.append(dict(features, id=entity_id))
+                        continue
+                    # Stream snapshots are emitted at the last event. A later
+                    # request can age the retained buckets, never undo events.
+                    buckets = (snapshot.get("recentEventStats"), snapshot.get("recentEventTimeCounts"))
+                    if (not 0 < as_of < epoch
+                            or features.get("event_last_time") != as_of
+                            or snapshot.get("sourceWatermark") != as_of
+                            or any(not isinstance(hist, dict) or not hist
+                                   or any(not 0 < int(stamp) <= as_of for stamp in hist)
+                                   for hist in buckets)):
+                        raise ValueError("invalid event-time snapshot at replay cutoff")
+                elif as_of != epoch:
+                    raise ValueError("feature snapshot does not match replay cutoff")
             if snapshot_sha and (int(snapshot_version), snapshot_sha) not in (
                 (catalog.version, catalog.sha256),
                 accepted_catalog,
@@ -299,16 +331,17 @@ class FeatureService(object):
                     max(0, now - last_time) if last_time else 0
                 )
             histogram = snapshot.get("recentEventTimeCounts") or {}
-            for name in list(features):
-                match = re.match(r"^event_count_(\d+)d$", name)
-                if not match or not histogram:
-                    continue
-                boundary = now - int(match.group(1)) * 86400
-                features[name] = sum(
-                    int(count)
-                    for event_time, count in histogram.items()
-                    if boundary <= int(event_time) <= now
-                )
+            if histogram:
+                for name in features:
+                    match = re.match(r"^event_count_(\d+)d$", name)
+                    if not match:
+                        continue
+                    boundary = now - int(match.group(1)) * 86400
+                    features[name] = sum(
+                        int(count)
+                        for event_time, count in histogram.items()
+                        if boundary <= int(event_time) <= now
+                    )
             if isinstance(snapshot.get("recentEventStats"), dict):
                 cls._refresh_window_stats(features, snapshot["recentEventStats"], now)
             rows.append(dict(features, id=entity_id))
@@ -405,8 +438,15 @@ class FeatureService(object):
 
     def stats(self):
         with self.lock:
+            now = time.monotonic()
             return {
                 name: {
+                    **({"delta_age_seconds": (
+                        max(0.0, now - snapshot["delta_at"]) if "delta_at" in snapshot else None
+                    )} if "change_cursor" in snapshot else {}),
+                    "snapshot_age_seconds": (
+                        max(0.0, now - snapshot["loaded_at"]) if snapshot.get("loaded_at") else None
+                    ),
                     "users": len(snapshot["users"]),
                     "candidates": len(snapshot["items"]),
                     "dim": snapshot["dim"],

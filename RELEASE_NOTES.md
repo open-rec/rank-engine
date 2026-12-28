@@ -1,11 +1,9 @@
-# rank-engine v0.2.2
+# rank-engine v0.2.3
 
-Part of the OpenRec v0.2.2 source distribution.
+Part of the OpenRec v0.2.3 source distribution.
 
-- Serialize typed score batches and verify the active model snapshot when receiving compact requests from rec-server. Full requests remain available for models that require context.
-- Mount sample models from the distribution's `model/` directory or a custom root. Keep runtime releases in the shared model volume.
-- Deploy the matching rank-engine before enabling compact requests on rec-server. Existing full scoring requests remain supported.
+- Apply changed feature rows in the background and periodically rebuild the full snapshot. Incremental polling and refresh on a missing item are opt-in.
+- Support historical event-time snapshots and the four catalog 19 temporal features. Use the matching rec-algorithm package and fitted feature space with each model.
+- Expose snapshot refresh, garbage collection and thread switching metrics. Startup freezing, a custom GC threshold and a shorter interpreter switch interval are optional tuning controls. Test their effects under representative traffic.
 
-Use the [pinned component set](https://github.com/open-rec/openrec/blob/v0.2.2/release/openrec.json)
-and the [upgrade and rollback guide](https://github.com/open-rec/openrec/blob/v0.2.2/RELEASE_NOTES.md).
-See the [changelog](https://github.com/open-rec/rank-engine/blob/v0.2.2/CHANGELOG.md).
+See the [component guide](README.md) for setup and configuration.

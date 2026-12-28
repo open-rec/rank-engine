@@ -22,8 +22,13 @@ services:
       MODEL_REQUIRED: "false"
       MODEL_STATE_DIR: /models/active
       MODEL_DEVICE: auto
-      FEATURE_REFRESH_SECONDS: 300
+      FEATURE_REFRESH_SECONDS: "${FEATURE_REFRESH_SECONDS:-300}"
+      FEATURE_DELTA_SECONDS: "${FEATURE_DELTA_SECONDS:-0}"
+      FEATURE_MISS_REFRESH_SECONDS: "${FEATURE_MISS_REFRESH_SECONDS:-0}"
       RANK_WORKERS: 1
+      RANK_GC_THRESHOLD: "${RANK_GC_THRESHOLD:-0}"
+      RANK_GC_FREEZE_STARTUP: "${RANK_GC_FREEZE_STARTUP:-false}"
+      RANK_THREAD_SWITCH_MS: "${RANK_THREAD_SWITCH_MS:-0}"
     volumes:
       - openrec-model-artifacts:/models
       - ${OPENREC_MODEL_ROOT:-../openrec/model}:/bootstrap-models:ro

@@ -35,11 +35,14 @@ class InferenceService:
         if not (request.candidate_ids or request.item_ids):
             return {}
         try:
+            batch = prepare_batch(request, runtime, self.feature_service)
             try:
-                self.model_service.schedule_feature_refresh(target)
+                if batch.missing_scores and target == "item":
+                    self.model_service.schedule_feature_refresh(target, missing=True)
+                else:
+                    self.model_service.schedule_feature_refresh(target)
             except Exception:
                 logging.exception("feature refresh failed; retaining last usable snapshot")
-            batch = prepare_batch(request, runtime, self.feature_service)
             scores = batch.missing_scores
             if batch.candidate_ids:
                 predictions = runtime.executor.score(batch)
