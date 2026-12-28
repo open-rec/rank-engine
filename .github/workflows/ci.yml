@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: open-rec/rec-algorithm
-          ref: ad18106437afbea52ba9eef5c29cb1554f767c85
+          ref: 0b09bb1e2824869a213e1e030c699fe279580b85
           path: rec-algorithm
       - name: Set up Python
         uses: actions/setup-python@v6
