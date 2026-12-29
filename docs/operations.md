@@ -63,3 +63,17 @@ duration, and CPU use on your workload before enabling this option.
 `openrec_rank_background_refresh_total` by result and the
 `openrec_rank_background_refresh_seconds` histogram. Snapshot age measures
 time in memory. Measure event-to-score delay with a timestamped probe.
+
+## Replica synchronization
+
+Cluster sets `MODEL_SYNC_SECONDS=2`. Zero disables the watcher for a direct local run.
+Put immutable model files, feature sidecars and `MODEL_STATE_DIR` at the same paths
+on every replica. The shared filesystem must support advisory locks, atomic rename
+and durable writes. Each process prepares a runtime and scores a sample before
+activating a published model. Release records carry model and feature digests.
+A follower rechecks both files and the record revision before switching runtimes.
+
+Compare `model_revisions` and `pending_targets` in the health response. A replica
+unable to apply a published version returns HTTP 503 and reports
+`openrec_rank_model_pending`. Preserve its last in-memory model while investigating.
+Restore the published files or republish a verified release from the console.

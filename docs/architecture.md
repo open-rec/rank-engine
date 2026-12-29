@@ -4,6 +4,17 @@ Rank-engine owns online inference. Training definitions, feature encoders and ch
 contracts remain in rec-algorithm. The serving wrappers reuse those definitions rather
 than maintaining a second copy of the training models.
 
+## Application replicas
+
+The optional Cluster topology mounts the same model artifacts and active records
+under `/models` on both rankers. Both processes require the same paths, file locking
+and atomic rename semantics. A positive `MODEL_SYNC_SECONDS` enables synchronization.
+Each process validates releases locally and maintains its own inference and feature
+state. Compare `model_revisions` on both `/health` responses after a publication.
+
+HAProxy balances scoring across healthy instances and sends model management
+to a primary with a backup. See the [application recovery guide](https://github.com/open-rec/openrec/blob/master/docs/reliability.md).
+
 ## Code ownership
 
 | Location | Responsibility |
