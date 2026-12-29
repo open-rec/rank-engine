@@ -20,7 +20,7 @@ from error_code import ErrorCode, ReException
 from inference.runtime import ModelRuntime
 from models.registry import MODEL_REGISTRY
 from proto import Model
-from service import feature_delta
+from service import feature_delta, publication
 from util.redis_util import get_redis_client
 
 
@@ -54,6 +54,9 @@ class ModelService:
         self.load_lock = threading.RLock()
         self.refresh_lock = threading.Lock()
         self.refresh_workers = {}
+        self.sync_interval = int(os.getenv("MODEL_SYNC_SECONDS", "0"))
+        self.applied = {}
+        self.stale = set()
         self.refresh_attempts = {}
 
     def current(self, target):
@@ -127,15 +130,48 @@ class ModelService:
                         "schema_version": 1,
                         "target_type": target_type,
                         "load": load,
+                        **({"digests": loaded_info["digests"]} if "digests" in loaded_info else {}),
                     },
                     stream,
                 )
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path)
+            parent = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+
+    def synchronize(self, target):
+        with self.load_lock:
+            path = self.state_path(target)
+            try:
+                revision = publication.revision(path)
+                if revision == self.applied.get(target) and self.current(target) is not None:
+                    self.stale.discard(target)
+                    return
+                if revision is None and target not in self.applied:
+                    return self.restore(target)
+                self.stale.add(target)
+                saved = json.loads(path.read_text())
+                publication.validate(saved, target)
+                self.load(Model(**saved["load"]), persist=False, expected_target=target,
+                          expected_revision=revision, expected_digests=saved.get("digests"))
+            except Exception:
+                self.stale.add(target)
+                raise
+
+    def watch_models(self, stop):
+        while not stop.wait(self.sync_interval):
+            for target in ("item", "user"):
+                try:
+                    self.synchronize(target)
+                except Exception:
+                    logging.exception("cannot synchronize %s model", target)
 
     def restore(self, target_type):
         # Serialize recovery with publication and recheck after waiting for another
@@ -146,6 +182,8 @@ class ModelService:
                 if current is not None:
                     return
             path = self.state_path(target_type)
+            if self.sync_interval and path.exists():
+                return self.synchronize(target_type)
             if path.exists():
                 try:
                     saved = json.loads(path.read_text())
@@ -176,12 +214,15 @@ class ModelService:
             if info is not None:
                 return self.load(info, persist=False, expected_target=target_type)
 
-    def load(self, info, persist=True, expected_target=None):
+    def load(self, info, persist=True, expected_target=None, expected_revision=None, expected_digests=None):
         model_type = info.type.strip().lower()
         if model_type not in self.registry:
             raise ReException(ErrorCode.INVALID_MODEL)
         with self.load_lock:
             feature_file = info.feature or resolve_feature_file(info.model)
+            digests = publication.artifacts(info.model, feature_file) if self.sync_interval else None
+            if expected_digests is not None and digests != expected_digests:
+                raise ValueError("published artifacts changed before preparation")
             snapshot = self._prepare_snapshot(str(feature_file) if feature_file else None)
             target = snapshot.get("target_type", "item")
             if target not in ("item", "user") or (expected_target and target != expected_target):
@@ -211,11 +252,29 @@ class ModelService:
                     with Path(path).open("rb") as stream:
                         metadata[name] = hashlib.file_digest(stream, "sha256").hexdigest()
             runtime = ModelRuntime(loaded, definition, snapshot, executor, metadata)
-            with self.model_lock:
-                if persist:
-                    self._persist_model(info, metadata)
-                self.feature_service.activate(snapshot)
-                self.runtimes[target] = runtime
+            if self.sync_interval:
+                publication.probe(runtime, self.feature_service)
+                metadata["digests"] = digests
+                with publication.exclusive(self.state_path(target)):
+                    if publication.artifacts(info.model, feature_file) != digests:
+                        raise ValueError("model artifacts changed during preparation")
+                    if not persist and publication.revision(self.state_path(target)) != expected_revision:
+                        raise ValueError("publication changed during preparation")
+                    if persist:
+                        self._persist_model(info, metadata)
+                    revision = publication.revision(self.state_path(target))
+                    with self.model_lock:
+                        self.feature_service.activate(snapshot)
+                        self.runtimes[target] = runtime
+                        if revision:
+                            self.applied[target] = revision
+                        self.stale.discard(target)
+            else:
+                with self.model_lock:
+                    if persist:
+                        self._persist_model(info, metadata)
+                    self.feature_service.activate(snapshot)
+                    self.runtimes[target] = runtime
             return metadata
 
     def _prepare_snapshot(self, feature_file):

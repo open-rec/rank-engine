@@ -21,6 +21,7 @@ services:
       USER_MODEL_FEATURE_PATH: /bootstrap-models/rank/user/lr/lr.features.json
       MODEL_REQUIRED: "false"
       MODEL_STATE_DIR: /models/active
+      MODEL_SYNC_SECONDS: "${MODEL_SYNC_SECONDS:-2}"
       MODEL_DEVICE: auto
       FEATURE_REFRESH_SECONDS: "${FEATURE_REFRESH_SECONDS:-300}"
       FEATURE_DELTA_SECONDS: "${FEATURE_DELTA_SECONDS:-0}"

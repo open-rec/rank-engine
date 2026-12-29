@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6 — 2026-12-29
+
+- Synchronize active model releases across ranking replicas. Check release digests before admitting a recovered model.
+- Expose model revisions and pending targets in health responses. Replicas need the same artifact paths and shared storage with file locking and atomic rename.
+
 ## 0.2.5 — 2026-12-29
 
 - Separate model lifecycle, feature, deployment, API and testing guides.

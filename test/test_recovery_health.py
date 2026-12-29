@@ -317,3 +317,32 @@ def test_http_load_score_refresh_clean_contract(tmp_path, monkeypatch, client, t
     assert unloaded.status_code == 200
     assert unloaded.json() == {"code": 0, "status": "success", "data": None,
                                "message": "model unloaded"}
+
+
+def test_replica_synchronization_rejects_corruption(tmp_path, monkeypatch):
+    from service.model_service import ModelService
+
+    monkeypatch.setenv("MODEL_SYNC_SECONDS", "1")
+    writer = ModelService(server.feature_service)
+    replica = ModelService(server.feature_service)
+    first = checkpoint(tmp_path, monkeypatch)
+    Path(first.feature).write_text("{}")
+    writer.load(first)
+    replica.synchronize("item")
+    assert writer.applied == replica.applied
+    previous = replica.current("item")
+    second = checkpoint(tmp_path, monkeypatch, name="second")
+    writer.load(second)
+    original = Path(second.model).read_bytes()
+    Path(second.model).write_bytes(b"truncated")
+    with pytest.raises(ValueError, match="digest"):
+        replica.synchronize("item")
+    assert replica.current("item") is previous
+    assert "item" in replica.stale
+    Path(second.model).write_bytes(original)
+    replica.synchronize("item")
+    assert replica.current("item").info["path"] == second.model
+    assert not replica.stale
+    writer.load(first)
+    replica.synchronize("item")
+    assert replica.current("item").info["path"] == first.model

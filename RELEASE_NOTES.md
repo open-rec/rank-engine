@@ -1,6 +1,6 @@
-# rank-engine v0.2.5
+# rank-engine v0.2.6
 
-- Separate model lifecycle, feature, deployment, API and testing guides.
-- Align the service version and CI dependency with OpenRec v0.2.5. The scoring interface and model formats remain unchanged.
+- Synchronize active model releases across ranking replicas. Check release digests before admitting a recovered model.
+- Expose model revisions and pending targets in health responses. Replicas need the same artifact paths and shared storage with file locking and atomic rename.
 
-For deployment and rollback, follow the [OpenRec v0.2.5 release notes](https://github.com/open-rec/openrec/blob/v0.2.5/RELEASE_NOTES.md).
+For deployment and rollback, follow the [OpenRec v0.2.6 release notes](https://github.com/open-rec/openrec/blob/v0.2.6/RELEASE_NOTES.md).

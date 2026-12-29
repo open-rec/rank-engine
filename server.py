@@ -50,7 +50,7 @@ async def lifespan(app):
     thresholds = gc.get_threshold()
     interval = sys.getswitchinterval()
     switch_ms = Config.SERVER.THREAD_SWITCH_MS
-    worker = None
+    worker = sync_worker = None
     stop = threading.Event()
     task = asyncio.create_task(monitor())
     try:
@@ -61,6 +61,10 @@ async def lifespan(app):
         if Config.SERVER.GC_FREEZE_STARTUP:
             freeze_startup_objects()
         startup()
+        if model_service.sync_interval > 0:
+            sync_worker = threading.Thread(target=model_service.watch_models, args=(stop,),
+                                           name="model-publications", daemon=True)
+            sync_worker.start()
         if feature_delta.enabled():
             worker = threading.Thread(target=model_service.poll_deltas, args=(stop,),
                                       name="feature-deltas", daemon=True)
@@ -68,6 +72,8 @@ async def lifespan(app):
         yield
     finally:
         stop.set()
+        if sync_worker:
+            await asyncio.to_thread(sync_worker.join, 5)
         if worker and worker.is_alive():
             await asyncio.to_thread(worker.join)
         task.cancel()
@@ -78,7 +84,7 @@ async def lifespan(app):
             sys.setswitchinterval(interval)
 
 
-app = FastAPI(title="OpenRec Rank Engine", version="0.2.5", lifespan=lifespan)
+app = FastAPI(title="OpenRec Rank Engine", version="0.2.6", lifespan=lifespan)
 Gauge("openrec_rank_thread_switch_seconds", "Python worker thread switch interval").set_function(
     sys.getswitchinterval
 )
@@ -100,6 +106,9 @@ model_loaded = Gauge(
 )
 models_loaded = Gauge(
     "openrec_rank_models_loaded", "Loaded models by target", ["target_type"]
+)
+model_pending = Gauge(
+    "openrec_rank_model_pending", "Replica waiting for a published model", ["target_type"]
 )
 snapshot_age = Gauge(
     "openrec_rank_feature_snapshot_age_seconds", "Age of the active in-memory feature snapshot",
@@ -141,6 +150,7 @@ def metrics():
     with model_service.model_lock:
         model_loaded.set(int(model_service.current("item") is not None))
         for target in ("item", "user"):
+            model_pending.labels(target).set(int(target in model_service.stale))
             models_loaded.labels(target).set(int(model_service.current(target) is not None))
         for target, stats in feature_service.stats().items():
             age = stats["snapshot_age_seconds"]
@@ -233,7 +243,9 @@ def health():
             "user_model": user_current,
             "targets_ready": target_ready,
             "required_targets": sorted(required),
-            "ready": redis_ok
+            "model_revisions": dict(model_service.applied),
+            "pending_targets": sorted(model_service.stale),
+            "ready": redis_ok and not model_service.stale
             and all(target_ready[target] for target in required),
         }
     )
