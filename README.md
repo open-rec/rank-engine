@@ -11,6 +11,10 @@ with retrieval scores. The FastAPI service listens on port `8123` and serves PyT
 and LightGBM models trained by [rec-algorithm](https://github.com/open-rec/rec-algorithm).
 Standalone bypasses this service by default.
 
+Production Python packages live in [core/](core/). Startup defaults live in
+[conf/](conf/), image recipes in [docker/](docker/), dependency lists in
+[requirements/](requirements/) and tests in [test/](test/).
+
 ## API
 
 After [starting the service](docs/deployment.md), check `GET /health` and the
@@ -25,7 +29,7 @@ recommendation response to confirm scoring ran.
 | [Models and encoders](docs/models.md) | Pair checkpoints with fitted feature spaces and inspect supported predictors. |
 | [Refresh online features](docs/features.md) | Configure snapshots, cache misses and incremental Redis updates. |
 | [Configuration and latency](docs/operations.md) | Tune runtime settings and diagnose event loop lag and memory pressure. |
-| [Tests and replay](docs/testing.md) | Run tests and check training and serving features at a historical cutoff. |
+| [Tests and replay](docs/testing.md) | Run `./test.sh` with automatic GPU detection or check feature alignment at a historical cutoff. |
 
 [Serving architecture](docs/architecture.md) · [Sample bundles](https://github.com/open-rec/openrec/tree/master/model)
 

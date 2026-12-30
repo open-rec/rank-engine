@@ -6,10 +6,10 @@ import pytest
 import torch
 
 from algorithm.feature.feature_space import FeatureSpace
-from proto import Model, UserItems
+from core.server.proto import Model, UserItems
 from algorithm.rank.training import TrainingRequest, train_release
 from helpers import active_model, install_model, set_info
-import server
+from core.server import main as server
 
 
 @pytest.mark.parametrize("kind", ["lr", "fm"])
@@ -87,8 +87,8 @@ def test_subset_requires_publish_and_preserves_encoding(
     if target == "item":
         values.update({"item:*": {0: candidate}, "feature:item:*": {}})
     monkeypatch.setattr(
-        server.feature_service,
-        "_batch_load",
+        server.feature_service.source,
+        "batch_load",
         lambda pattern, batch_size=500: values[pattern],
     )
     server.load_model(
@@ -111,6 +111,9 @@ def test_subset_requires_publish_and_preserves_encoding(
         UserItems(user_id="u", candidate_ids=["i"], target_type=target)
     )["data"]["i"]
     assert actual == pytest.approx(expected)
+    if target == "user":
+        typed = server.score(UserItems(user_id="u", user_ids=["i"]))
+        assert typed["data"] == {"i": pytest.approx(expected)}
     assert not directory.exists()
 
 
@@ -133,8 +136,8 @@ def test_load_rejects_unmaterialized_feature(tmp_path, monkeypatch):
         "feature:item:*": {},
     }
     monkeypatch.setattr(
-        server.feature_service,
-        "_batch_load",
+        server.feature_service.source,
+        "batch_load",
         lambda pattern, batch_size=500: values[pattern],
     )
     with pytest.raises(ValueError, match="no materialized values"):

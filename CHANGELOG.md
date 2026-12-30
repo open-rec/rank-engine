@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7 — 2026-12-30
+
+- Score explicit `user_ids` and `item_ids` as well as generic `candidate_ids`. Reject conflicting typed lists.
+- Configure item and user defaults independently in `conf/models.yaml`. Both targets start with LR unless overridden.
+- Synchronize verified model revisions through optional PostgreSQL or SQLite metadata. Preserve file mode and report pending targets in health checks.
+- Move serving code into `core`, image recipes into `docker` and dependency lists into `requirements`. Exercise CUDA paths when a GPU is available.
+
 ## 0.2.6 — 2026-12-29
 
 - Synchronize active model releases across ranking replicas. Check release digests before admitting a recovered model.

@@ -8,13 +8,13 @@
 |---|---|---|
 | GET | `/health` | readiness; HTTP 503 until Redis and required model feature snapshots are usable |
 | GET | `/metrics` | HTTP and business-error counters, latency, and per-target model state |
-| POST | `/model/load` | load a checkpoint into memory |
+| POST | `/model/load` | verify and publish a checkpoint and its feature space for one target |
 | GET | `/model/current/{target}` | Wait for a concurrent load and return the active item or user model metadata, or null |
 | POST | `/model/score` | score candidate items or users for a source user |
 | POST | `/model/score/static` | score without per-candidate context when the active model permits it |
 | POST | `/model/refresh-features` | rebuild the Redis-backed `item` and `user` feature caches |
-| POST | `/clean` | drop the loaded model and free CUDA cache |
-| GET | `/` | static `index.html` |
+| POST | `/clean` | unload both models and their feature snapshots, retain the saved releases |
+| GET | `/` | Redirect to the interactive API documentation at `/docs` (HTTP 307) |
 
 Rank-engine is an online inference service. Training belongs to rec-algorithm and runs
 in the offline Spark job triggered by rec-console through Airflow. The former
@@ -26,19 +26,54 @@ complete while rank-engine is stopped and never activates a model automatically.
 Loading a release builds both its model and feature snapshot before changing the
 live scorer, so a failed load leaves the previously active version usable.
 
-Every successful `/model/load` also atomically saves its load configuration to
-`MODEL_STATE_DIR/{item,user}.json` before activating the model. The cluster default is
-`/models/active` on the existing persistent model-artifact volume. Startup and lazy recovery restore
-these records before considering bootstrap environment paths, including FM model type and factor
-dimension. If a saved release is missing, corrupt, or cannot load, that target remains unavailable
-and retries on its next score request; it never silently falls back to the bootstrap checkpoint.
-Item and user recovery run independently. `/clean` unloads memory but retains the saved release,
-which is restored on the next request or restart. Keep one worker for model lifecycle operations.
+Each successful `/model/load` saves the load settings and file digests before activation.
+With `RANK_RUNTIME_URL`, the service commits a revision per namespace and target.
+Replaying an identical publication leaves the revision unchanged. A competing writer
+must synchronize before publishing another change. Without a URL, the service saves
+`MODEL_STATE_DIR/{item,user}.json` by atomic rename, including when `MODEL_SYNC_SECONDS=0`.
+File mode can read version 1 files without digests. Automatic migration to shared
+storage requires the artifact digests.
 
-When upgrading an existing installation, re-publish its intended active versions through
-rec-console once after deploying this change to create the recovery records. Earlier versions did
-not write these records; the first startup without them still uses the configured bootstrap paths.
-Standalone does not deploy rank-engine. Existing load/score response envelopes remain compatible.
+### Publication confirmation
+
+`POST /model/load` accepts optional `target_type` and `expected_digests`. Supply
+both `model` and `feature` SHA-256 strings inside `expected_digests`. The loader
+checks the files before preparation and again before activation. Legacy callers
+can omit these fields and let the fitted encoder identify the target.
+
+Managed loads and `GET /model/current/{target}` return `runtime_revision` and
+`digests`. The current-model lookup waits for the target's activation and checks
+that the active version still matches the database. A default has revision zero.
+Business errors use the existing HTTP 200 envelope.
+
+| Code | Meaning | Action |
+|---|---|---|
+| 1003 | Model preparation or validation failed | Inspect the checkpoint and feature sidecar. |
+| 1006 | Concurrent publication changed the revision | Synchronize and check the active release before issuing another publication. |
+| 1007 | Runtime storage unavailable | Restore access before publishing. A failed lookup cannot confirm an activation. |
+| 1008 | Publication or activation remains unconfirmed | Retain the pending intent. Read the current model again after synchronization. |
+
+If a commit acknowledgement is lost, rank-engine reads the latest record once.
+Only an exact match can activate the prepared runtime. The console checks the
+target, release path, both artifact digests and any acknowledged revision.
+
+At startup a target without a record can use its configured bootstrap paths. Once the
+process has seen a publication for that target, a missing or invalid record, a changed
+artifact or a Redis read failure leaves the record untouched. An unloaded target retries
+on its next score request. Repair the files or explicitly publish a verified release.
+A failed verification of a known publication leaves the target pending and returns HTTP 503
+on `/health` until recovery. A storage outage alone permits serving a verified local model.
+
+`/health` includes `model_runtime` with `managed`, per-target `current` and `desired` revision
+numbers, `source` (`default`, `file` or `runtime`), `last_sync` in epoch seconds and
+`unavailable_targets`. Revision zero represents the configured default. During an outage
+`desired` shows the last observed revision and may be absent for a cold target.
+Compare `model_revisions` for the active publication digests and `pending_targets` for
+verification failures. See [replica synchronization](operations.md#replica-synchronization).
+
+`/clean` drops both active runtimes, revisions and snapshot statistics. In-flight requests
+can finish on their captured runtimes. The next score request, replica synchronization
+or restart can restore the saved releases. Keep one worker per service instance.
 
 `/health` reports diagnostic data and returns HTTP 200 when ready, or HTTP 503
 when Redis is unavailable, an expected model is missing, or a feature snapshot is empty or has the
@@ -89,10 +124,11 @@ curl -X POST http://127.0.0.1:8123/model/load \
   -d '{"type": "lr", "model": "openrec/model/rank/item/lr/lr.pth", "feature": "openrec/model/rank/item/lr/lr.features.json"}'
 ```
 
-When running from the `rank-engine` directory, prefix both host paths with `../`. The cluster
-Compose does not use these relative paths: it mounts the selected bootstrap directory at `/bootstrap-models`
-and configures `/bootstrap-models/rank/item/lr/lr.pth` plus the matching feature sidecar. User ranking
-uses `/bootstrap-models/rank/user/lr/lr.pth`; requests set `target_type=user` and use `candidate_ids`.
+When running from the `rank-engine` directory, prefix both host paths with `../`.
+Cluster mounts the selected bootstrap directory at `/bootstrap-models` and reads
+[independent item and user defaults](operations.md#startup-models) from `conf/models.yaml`.
+Pass `user_ids` or use `candidate_ids` with
+`target_type=user` to select that model.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -121,6 +157,29 @@ used for inference, including after a model switch. A model using either block
 returns HTTP 409 before scoring. Send the complete batch to `/model/score` in that
 case. A previous engine without the optional route returns HTTP 404. Both successful
 routes return the same score map. Include both paths in per-route monitoring.
+
+`user_id` identifies the person receiving recommendations. Both scoring routes accept
+the following candidate lists.
+
+| Candidate field | Model selection |
+|---|---|
+| `item_ids` | Item model by default. Legacy requests with explicit `target_type=user` still work. |
+| `user_ids` | User model. The request can omit `target_type`. |
+| `candidate_ids` | Generic list used by rec-server. Set `target_type` to `item` or `user`. The default is `item`. |
+
+A nonempty `candidate_ids` takes precedence over a typed list. The server returns HTTP
+422 if both typed lists are nonempty or if a nonempty `user_ids` conflicts with
+`target_type=item`. Missing candidates receive a score of `0.0` for either model.
+
+To rank users for `user_0`, send the candidate user IDs in `user_ids`.
+
+```shell
+curl -X POST http://127.0.0.1:8123/model/score \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":"user_0","user_ids":["user_1","user_2"]}'
+```
+
+To rank items, pass `item_ids` instead.
 
 ```shell
 curl -X POST http://127.0.0.1:8123/model/score \

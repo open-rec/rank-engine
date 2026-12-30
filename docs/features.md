@@ -14,6 +14,12 @@ loading or refreshing one model cannot change the other's encoding. `/health` re
 `features.item` and `features.user`. If automatic loading starts before Redis has data, the first
 score request retries it.
 
+Both full and incremental refresh reuse the fitted encoder loaded with the checkpoint.
+Changing the sidecar on disk does not change a running model's encoding, even when the
+new file has the same dimension. Publish a new checkpoint and sidecar together through
+`/model/load` to change the encoder. Keep published files immutable so that replicas and
+restarts can validate them against the saved digests.
+
 For fast-changing inventories, set `FEATURE_MISS_REFRESH_SECONDS` to a positive
 minimum interval shorter than `FEATURE_REFRESH_SECONDS`. When an item candidate
 is absent from the snapshot the request returns its normal missing score of

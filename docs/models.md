@@ -11,21 +11,24 @@ profiles are normalized through rec-algorithm's shared content materializer duri
 refresh: title-like fields use the fitted sidecar's fixed-width feature hash, while content age is
 recomputed from `pubTime` at refresh time. New item IDs therefore remain scoreable from content
 without rebuilding a vocabulary.
-See [serving architecture and model extensions](../docs/architecture.md) for lifecycle,
-interface contracts and operator optimization guidance. Serving code is organized by responsibility:
+See [serving architecture and model extensions](architecture.md) for the model lifecycle,
+interface contracts and operator optimization guidance.
 
 ```text
-service/       feature_service, model_service, inference_service
-models/        registry and per-model load/validation/forward implementations
-  lr/          LR definition and forward entry point
-  fm/          FM definition and forward entry point
-  lightgbm/    LightGBM definition, CPU/GPU predictor and GPU converter
-  common/      shared LR/FM static projection optimization
-backends/      reusable execution backends (currently Torch for LR/FM)
-inference/     lazy feature batches and versioned ModelRuntime
+core/
+  server/      API, configuration, worker lifecycle and replay verification
+  service/     feature refresh, model publication, recovery and scoring
+  models/      model definitions, predictors and registry
+    lr/        LR checkpoint loader and forward function
+    fm/        FM checkpoint loader and forward function
+    lightgbm/  CPU and GPU predictors and GPU conversion
+    common/    static projections shared by LR and FM
+  backends/    shared execution frameworks
+  inference/   batches, versioned runtimes and scoring metrics
+  util/        Redis client
 ```
 
-`models/registry.py` declares the supported model definitions. A definition implements
+`core/models/registry.py` declares the supported model definitions. A definition implements
 `load(info, dim, device)` and `prepare(loaded, snapshot)`. Loading returns the model,
 predictor and model-specific metadata; preparation returns an executor with `score(batch)`.
 To add a model, implement and register a definition without adding branches to the HTTP
@@ -39,8 +42,8 @@ ModelService publishes the model, feature snapshot and prepared executor togethe
 request's version. Projection caches belong to the executor, not the feature snapshot.
 InferenceService preserves candidate ordering and missing-candidate behavior; dense matrices
 are assembled lazily so projected LR/FM inference does not pay for unused dense inputs.
-LightGBM-specific inference and nvForest integration live entirely under `models/lightgbm/`.
-`backends/` is reserved for execution frameworks shared by multiple model types.
+LightGBM-specific inference and nvForest integration live entirely under `core/models/lightgbm/`.
+`core/backends/` is reserved for execution frameworks shared by multiple model types.
 CUDA imports remain lazy, keeping CPU installations usable.
 
 FM's `factor_dim` defaults to 8 during training and is recorded in the manifest. Loading also

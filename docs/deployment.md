@@ -31,7 +31,7 @@ pip install -e .
 
 ```shell
 cd rank-engine
-pip install -r requirements.txt
+pip install -r requirements/base.txt
 ```
 
 ## Start
@@ -39,7 +39,7 @@ pip install -r requirements.txt
 Run the service from the `rank-engine` directory. See [feature refresh](features.md) for Redis snapshot requirements.
 
 ```shell
-bash start.sh            # uvicorn server:app; host, port, and workers are configurable
+bash start.sh            # Starts core.server.main:app with Uvicorn
 ```
 
 All settings can be supplied through environment variables; local defaults still use Redis on
@@ -54,7 +54,14 @@ docker compose -f docker-compose.cluster.yml up -d --build
 curl http://127.0.0.1:8123/health
 ```
 
-The compose build reuses the official PyTorch 2.10.0 CUDA 12.8 base image and upgrades
+Compose uses `docker/Dockerfile` with the repository root as its build context.
+To build the serving image directly from `rank-engine/`, run
+
+```shell
+docker build -f docker/Dockerfile --build-context algorithm=../rec-algorithm -t openrec/rank-engine:latest .
+```
+
+The build reuses the official PyTorch 2.10.0 CUDA 12.8 base image and upgrades
 its Python runtime to `torch==2.10.0+cu129` with CUDA 12.9 libraries. nvForest and
 PyTorch share this environment; no separate inference process is needed. The first
 build downloads the replacement Torch/CUDA wheels as well as the tree inference libraries.
@@ -62,8 +69,13 @@ The image uses Ubuntu system Python; pip installation is explicitly enabled insi
 the container with `PIP_BREAK_SYSTEM_PACKAGES=1`. It
 uses the sibling `rec-algorithm` directory as a BuildKit additional context, joins
 `openrec-bigdata`, reads Redis at `redis:6379`, mounts `OPENREC_MODEL_ROOT` (default `../openrec/model`) read-only at
-`/bootstrap-models`, and automatically loads the default LR checkpoint. The separate
-`openrec-model-artifacts` volume is mounted at `/models` for retained releases and active state. The default deployment does not
+`/bootstrap-models`, and mounts [conf/models.yaml](../conf/models.yaml) read-only.
+Use `RANK_MODEL_CONFIG` with an absolute host file path for a custom configuration.
+See [startup models](operations.md#startup-models) for independent item and user selection. The separate
+`openrec-model-artifacts` volume is mounted at `/models` for retained releases and local state.
+This component can start without a database. The OpenRec Cluster assembly enables
+[shared runtime revisions](operations.md#replica-synchronization) by default.
+The default deployment does not
 require an NVIDIA runtime. To explicitly reserve all visible GPUs, add the repository-owned
 override:
 
@@ -83,9 +95,9 @@ scores or a speedup for every batch size. `/model/load` and `/health` report the
 device. GPU model initialization must succeed before activation; a failure retains the
 previous model instead of silently running the new model on CPU.
 An explicit `MODEL_DEVICE=cuda` still fails if CUDA is unavailable; use `auto` for fallback.
-For GPU inference outside Docker, install `pip install -r requirements-cuda.txt` in a
+For GPU inference outside Docker, install `pip install -r requirements/cuda.txt` in a
 Linux/Python 3.11+ environment with a CUDA 12.9 compatible driver. CPU-only installations
-can continue using `requirements.txt`. GPU containers require the GPU Compose override
+can continue using `requirements/base.txt`. GPU containers require the GPU Compose override
 above to expose the host GPU. Standalone does not deploy rank-engine.
 
 Regional registries and Python package mirrors can be selected without editing repository files:
@@ -99,7 +111,7 @@ docker compose -f docker-compose.cluster.yml build rank-engine
 For a build using a complete local wheel cache, pass the Docker build arguments
 `PIP_FIND_LINKS` (a wheel index reachable from the build) and `PIP_NO_INDEX=1`.
 The build validates the base Torch 2.10.0 / CUDA 12.8 runtime before installing
-`requirements-cuda.txt`, then runs `pip check` and verifies Torch 2.10.0+cu129,
+`requirements/cuda.txt`, then runs `pip check` and verifies Torch 2.10.0+cu129,
 LightGBM and nvForest. CUDA toolkit and Python binding versions are pinned to match
 the Torch wheel and prevent transitive CUDA upgrades. The base image's
 unused torchvision and torchaudio packages are removed to avoid unrelated dependency constraints.

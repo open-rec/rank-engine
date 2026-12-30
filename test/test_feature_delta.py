@@ -6,11 +6,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-import server
+from core.server import main as server
 from helpers import install_model
-from inference.batch import prepare_batch
-from proto import UserItems
-from service import feature_delta
+from core.inference.batch import prepare_batch
+from core.server.proto import UserItems
+from core.service import feature_delta
 from test_inference import serving_model
 
 
@@ -40,7 +40,7 @@ def journal(monkeypatch):
     monkeypatch.setattr(server.Config.MODEL, "FEATURE_DELTA_SECONDS", 1)
     monkeypatch.setattr(server.Config.MODEL, "FEATURE_REFRESH_SECONDS", 300)
     monkeypatch.setattr(server.Config.SERVER, "REPLAY_EPOCH_SECONDS", 0)
-    monkeypatch.setattr("service.model_service.get_redis_client", lambda: Mock(client=log))
+    monkeypatch.setattr("core.service.feature_refresh.get_redis_client", lambda: Mock(client=log))
     return log
 
 
@@ -72,11 +72,11 @@ def test_deduplicated_updates_and_deletes_match_fresh_executor(journal, kind):
     assert new.snapshot["items"].keys() == {"a", "c"}
     assert new.snapshot["items"]["a"] is old.snapshot["items"]["a"]
     assert new.snapshot["loaded_at"] == old.snapshot["loaded_at"]
-    assert server.feature_service.namespaces["item"]["loaded_at"] == 10.
+    assert server.model_service.feature_stats()["item"]["delta_age_seconds"] >= 0
     assert journal.reads.count("item:{b}") == 1
     assert "item:{a}" not in journal.reads
     request = UserItems(user_id="u", session_id="s", candidate_ids=["c", "a"])
-    batch = prepare_batch(request, new, server.feature_service)
+    batch = prepare_batch(request, new)
     reference = new.definition.prepare(new.loaded, new.snapshot)
     np.testing.assert_allclose(new.executor.score(batch), reference.score(batch), atol=1e-6)
     assert server.model_service.refresh_delta("item") == "idle"
@@ -149,7 +149,7 @@ def test_projected_update_and_append_do_not_mutate_serving_rows(journal, kind):
         assert matrix is values
         assert key in ids
         batch = prepare_batch(UserItems(user_id="u", candidate_ids=[key, "b"]),
-                              new, server.feature_service)
+                              new)
         fresh = new.definition.prepare(new.loaded, new.snapshot)
         np.testing.assert_allclose(new.executor.score(batch), fresh.score(batch), atol=1e-6)
         np.testing.assert_array_equal(values, original)
@@ -160,7 +160,7 @@ def test_delta_interval_and_monitor_lifecycle(journal, monkeypatch):
     import asyncio
     import gc
     import threading
-    import config
+    from core.server import config
 
     monkeypatch.setenv("FEATURE_DELTA_SECONDS", ".25")
     assert config.delta_interval() == .25
@@ -170,24 +170,27 @@ def test_delta_interval_and_monitor_lifecycle(journal, monkeypatch):
             config.delta_interval()
     monkeypatch.setattr(server.Config.SERVER, "GC_THRESHOLD", 7000)
     monkeypatch.setattr(server.model_service, "startup", lambda: None)
-    running = threading.Event()
-    stopped = threading.Event()
+    targets = ("item", "user")
+    running = {t: threading.Event() for t in targets}
+    stopped = {t: threading.Event() for t in targets}
 
-    def poll(stop):
-        running.set()
+    def poll(models, target, stop):
+        assert models is server.model_service
+        running[target].set()
         if stop.wait(3):
-            stopped.set()
+            stopped[target].set()
 
-    monkeypatch.setattr(server.model_service, "poll_deltas", poll)
+    monkeypatch.setattr(server.feature_refresh, "poll_deltas", poll)
 
     async def check():
         initial = gc.get_threshold()
         listeners = list(gc.callbacks)
         async with server.lifespan(server.app):
-            assert await asyncio.to_thread(running.wait, 1)
+            for target in targets:
+                assert await asyncio.to_thread(running[target].wait, 1)
             assert len(gc.callbacks) == len(listeners) + 1
             assert gc.get_threshold()[0] == 7000
-        assert stopped.is_set()
+        assert all(event.is_set() for event in stopped.values())
         assert gc.callbacks == listeners
         assert gc.get_threshold() == initial
 
@@ -210,8 +213,8 @@ def test_full_refresh_backoff_survives_delta_publication(journal, monkeypatch):
     monkeypatch.setattr(server.model_service, "refresh_features", refresh)
     for _ in range(2):
         server.model_service.schedule_feature_refresh("item")
-        with server.model_service.refresh_lock:
-            worker = server.model_service.refresh_workers.get("item")
+        with server.model_service.refresh.lock:
+            worker = server.model_service.refresh.workers.get("item")
         if worker:
             worker.join(3)
         journal.append("item:{b}")
@@ -244,13 +247,13 @@ def test_changed_user_is_also_reencoded_as_user_candidate(journal):
 
 @pytest.mark.parametrize("kind", ["lr", "fm"])
 def test_repeated_projected_updates_match_dense_and_rebuilt_batches(journal, kind, monkeypatch):
-    from inference.rows import PatchedRows
+    from core.inference.rows import PatchedRows
 
     monkeypatch.setattr(PatchedRows, "_FLAT_LIMIT", 2)
     monkeypatch.setattr(PatchedRows, "_COUNT", 4)
     original = model(journal, kind)
     request = UserItems(user_id="u", session_id="s", candidate_ids=["a", "c", "b", "a", "absent"])
-    retired = prepare_batch(request, original, server.feature_service)
+    retired = prepare_batch(request, original)
     initial = original.executor.score(retired)
     for step, (identity, weight) in enumerate([("c", 2), ("a", None), ("a", 3), ("c", None)]):
         key = "item:{" + identity + "}"
@@ -263,7 +266,7 @@ def test_repeated_projected_updates_match_dense_and_rebuilt_batches(journal, kin
         journal.values["user:{u}"] = dict(id="u", age=21 + step)
         server.model_service.refresh_delta("item")
         active = server.model_service.current("item")
-        batch = prepare_batch(request, active, server.feature_service)
+        batch = prepare_batch(request, active)
         scores = active.executor.score(batch)
         assert len(scores) == len(batch.candidate_ids)
         assert set(batch.missing_scores) == set(request.candidate_ids) - set(active.snapshot["items"])
@@ -281,8 +284,7 @@ def test_projected_insert_into_empty_base_never_reads_offset_zero(journal):
     journal.values["item:{new}"] = {"id": "new", "weight": 2}
     server.model_service.refresh_delta("item")
     runtime = server.model_service.current("item")
-    batch = prepare_batch(UserItems(user_id="u", candidate_ids=["new", "new"]), runtime,
-                          server.feature_service)
+    batch = prepare_batch(UserItems(user_id="u", candidate_ids=["new", "new"]), runtime)
     np.testing.assert_allclose(runtime.executor.score(batch),
                                runtime.loaded.predictor.predict(batch.matrix()), atol=1e-6)
 

@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: open-rec/rec-algorithm
-          ref: 0b09bb1e2824869a213e1e030c699fe279580b85
+          ref: b9159fc58de4bd0821517c7f68d49c518c3b6993
           path: rec-algorithm
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -33,13 +33,13 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: |
-            rank-engine/requirements*.txt
+            rank-engine/requirements/*.txt
             rec-algorithm/requirements.txt
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e rec-algorithm
-          python -m pip install -r rank-engine/requirements.txt -r rank-engine/requirements-test.txt
+          python -m pip install -r rank-engine/requirements/test.txt
       - name: Run tests
         working-directory: rank-engine
         run: python -m pytest -q test

@@ -6,8 +6,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-import server
-from config import thread_switch_ms
+from core.server import main as server
+from core.server.config import thread_switch_ms
 
 
 @pytest.mark.parametrize("value", ["-1", "0.5", "6"])

@@ -5,9 +5,9 @@ import torch
 from algorithm.feature.feature_space import ColumnSpec, FeatureSpace, NUM
 from algorithm.rank.fm import FMModel
 from algorithm.rank.lr import LRModel
-from proto import Model, UserItems
+from core.server.proto import Model, UserItems
 from helpers import active_model
-import server
+from core.server import main as server
 
 
 @pytest.mark.parametrize("available,expected", [(False, "cpu"), (True, "cuda")])
@@ -53,8 +53,9 @@ def test_auto_load_and_score_on_selected_device(
     monkeypatch.setattr(server.feature_service, "prepare_all_features", lambda path: snapshot)
     checkpoint = model_class(2).eval()
     path = tmp_path / (kind + ".pth")
+    (tmp_path / "features.json").write_text("{}")
     torch.save(checkpoint.state_dict(), path)
-    info = server.model_service.load(Model(type=kind, model=str(path), feature="features.json"))
+    info = server.model_service.load(Model(type=kind, model=str(path), feature=str(tmp_path / "features.json")))
     assert info["device"] == device
     assert next(active_model().parameters()).device.type == device
     assert (server.model_service.current("item").executor.projected is not None) == (device == "cpu")
