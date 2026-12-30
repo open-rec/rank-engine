@@ -2,35 +2,59 @@
 
 [OpenRec Rank Engine](../README.md)
 
-## Test
+## Run tests in Docker
 
-From the `rank-engine` directory, install the sibling algorithm package and test dependencies, then run the focused unit suite.
-
-```shell
-pip install -e ../rec-algorithm
-pip install -r requirements.txt -r requirements-test.txt
-pytest -q test
-```
-
-The tests use in-memory feature snapshots and temporary checkpoints; Redis and a running
-rank-engine service are not required. HTTP tests start a temporary local server.
-GPU tests skip when CUDA is unavailable; to run them, install `requirements-cuda.txt`
-and expose the GPU, then run the same suite. Coverage includes model registration,
-versioned runtime refresh, CPU/GPU precision and the existing HTTP contracts.
-
-## Reusable test image
-
-Build `docker build -f Dockerfile.test -t openrec/rank-engine:test .` after building
-`openrec/rank-engine:latest`. The test image keeps the serving dependencies and adds
-pytest from `requirements-test-tools.txt`; it does not reinstall Torch.
-Run tests with:
+Check out `rank-engine` and `rec-algorithm` side by side. From `rank-engine`, run the
+suite with Docker and BuildKit. GPU runs require NVIDIA drivers and Docker GPU support.
 
 ```shell
-docker run --rm --entrypoint python -v "$PWD:/work:ro" \
-  -w /work openrec/rank-engine:test -m pytest -p no:cacheprovider test
+./test.sh
 ```
 
-Use `--build-arg RANK_TEST_BASE_IMAGE=<image>` to test another serving image.
+By default, the script checks `nvidia-smi` on the host and mounts one GPU with
+`docker run --gpus`. It uses the first entry in `CUDA_VISIBLE_DEVICES` when set.
+If the host reports no GPU or the list is empty or `-1`, the suite runs on CPU
+and reports CUDA-only tests as skipped.
+
+```shell
+# Require GPU execution on host GPU 2 and run only the device tests
+RANK_TEST_DEVICE=cuda CUDA_VISIBLE_DEVICES=2 ./test.sh test/test_device.py test/test_lightgbm_device.py
+
+# Exercise the CPU path even on a GPU host
+RANK_TEST_DEVICE=cpu ./test.sh
+```
+
+Once CUDA is selected, the run fails if Docker cannot expose the device, PyTorch
+cannot access it, or CuPy or nvForest cannot load. Host GPU 2 appears as device 0
+inside a container with a single GPU. These test settings leave the running
+service and its `MODEL_DEVICE` unchanged.
+
+The first run builds a dedicated image using `docker/Dockerfile` and
+`docker/Dockerfile.test`. Both use the repository root as their build context.
+Subsequent runs reuse `openrec/rank-engine:test-cuda` or
+`openrec/rank-engine:test` and mount both source trees read-only. After changing
+dependencies, run `./test.sh --build`. To reuse a compatible serving image, set
+`RANK_TEST_BASE_IMAGE` when building. GPU images must include `requirements/cuda.txt`.
+
+Local test builds use the Tsinghua University PyPI mirror for both application
+and test packages, matching OpenRec's `deploy/start.sh cluster --local`. With `CI=true`
+or `CI=1`, the script uses `https://pypi.org/simple`. An explicit
+`RANK_PIP_INDEX_URL` overrides either default. The CUDA-specific Torch wheel
+still uses the additional PyTorch index in `requirements/cuda.txt`.
+
+Tests run with external networking disabled. They use in-memory feature snapshots,
+temporary checkpoints and a local HTTP server. No Redis or running cluster is required.
+
+## Run tests in a Python environment
+
+```shell
+python -m pip install -e ../rec-algorithm
+python -m pip install -r requirements/test.txt
+python -m pytest -q test
+```
+
+For GPU validation, also install `requirements/cuda.txt` and run
+`RANK_TEST_DEVICE=cuda python -m pytest -q test` with a visible GPU.
 
 ## Historical evaluation
 
@@ -56,7 +80,7 @@ the training CSVs and bundle available locally.
 ```bash
 export REDIS_HOST=127.0.0.1 REDIS_PORT=6379
 export OPENREC_REPLAY_EPOCH_SECONDS=1651680000
-python verify_replay.py --data "$split/train" --model-root "$split/models"
+python -m core.server.verify_replay --data "$split/train" --model-root "$split/models"
 ```
 
 The command checks the bundle hashes and clock, reconstructs both entity tables from

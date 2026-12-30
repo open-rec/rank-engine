@@ -5,16 +5,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from error_code import ErrorCode, ReException
-from inference.batch import InferenceBatch, prepare_batch
-from inference.runtime import BatchExecutor
-from models.base import LoadedModel
-from proto import Model, UserItems
-from service.inference_service import InferenceService
-from service.model_service import ModelService
+from core.server.error_code import ErrorCode, ReException
+from core.inference.batch import InferenceBatch, prepare_batch
+from core.inference.runtime import BatchExecutor
+from core.models.base import LoadedModel
+from core.server.proto import Model, UserItems
+from core.service.inference_service import InferenceService
+from core.service.model_service import ModelService
 from test_inference import serving_model
 from helpers import install_model
-import server
+from core.server import main as server
 
 
 class SumBackend:
@@ -30,13 +30,17 @@ class SumDefinition:
         return BatchExecutor(loaded.predictor)
 
 
-def test_registered_model_load_score_refresh_and_restore(monkeypatch):
+def test_registered_model_load_score_refresh_and_restore(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sum.model").touch()
+    (tmp_path / "features.json").write_text("{}")
     snapshot = {"dim": 2, "model_type": "sum", "target_type": "item",
                 "feature_file": "features.json", "users": {"u": np.array([1.])},
                 "items": {"i": np.array([2.])}}
     monkeypatch.setattr(server.feature_service, "prepare_all_features", lambda path: dict(snapshot))
+    monkeypatch.setattr(server.feature_service, "build_snapshot", lambda path, space: dict(snapshot))
     models = ModelService(server.feature_service, registry={"sum": SumDefinition()})
-    inference = InferenceService(models, server.feature_service)
+    inference = InferenceService(models)
     info = models.load(Model(type=" SUM ", model="sum.model", feature="features.json"))
     assert info["implementation"] == "sum"
     original = models.current("item")
@@ -49,9 +53,7 @@ def test_registered_model_load_score_refresh_and_restore(monkeypatch):
     models.refresh_features("item", force=True)
     assert models.current("item") is not original
     assert original.executor.score(  # The retired version remains independently usable.
-        prepare_batch(
-            request, original, server.feature_service
-        )
+        prepare_batch(request, original)
     ) == [3.]
     assert inference.score(request)["i"] == 5.
     models.clean()

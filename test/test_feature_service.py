@@ -2,65 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from service.feature_service import FeatureService
-
-
-def fresh_service():
-    # FeatureService is decorated as a singleton; reset only the mutable fields relevant here.
-    service = FeatureService()
-    service.namespaces = {
-        name: service._empty_snapshot(name) for name in service.NAMESPACES
-    }
-    return service
-
-
-def test_activate_swaps_complete_snapshot():
-    service = fresh_service()
-    value = {"users": {"u": np.array([1.])}, "items": {"i": np.array([2.])},
-             "dim": 2, "feature_file": "space.json"}
-    service.activate(value)
-    assert service.get_user_feature_by_id("u").tolist() == [1.]
-    assert service.get_item_feature_by_id("i").tolist() == [2.]
-    stats = service.stats()["item"]
-    assert stats.pop("snapshot_age_seconds") >= 0
-    assert service.stats()["user"]["snapshot_age_seconds"] is None
-    assert stats == {
-        "users": 1, "candidates": 1, "dim": 2, "feature_file": "space.json"}
-
-
-def test_item_and_user_namespaces_do_not_overwrite_each_other():
-    service = fresh_service()
-    service.activate({"users": {"u": np.array([1.])}, "items": {"i": np.array([2.])},
-                      "dim": 2, "feature_file": "item.json", "target_type": "item"})
-    service.activate({"users": {"u": np.array([3., 4.])},
-                      "items": {"v": np.array([5., 6.])}, "dim": 4,
-                      "feature_file": "user.json", "target_type": "user"})
-
-    assert service.get_user_feature_by_id("u", namespace="item").tolist() == [1.]
-    assert service.get_item_feature_by_id("i").tolist() == [2.]
-    assert service.get_user_feature_by_id("u", namespace="user").tolist() == [3., 4.]
-    assert service.get_candidate_user_feature_by_id("v").tolist() == [5., 6.]
-    assert service.stats()["item"]["dim"] == 2
-    assert service.stats()["user"]["dim"] == 4
-
-
-def test_refresh_only_reloads_when_snapshot_is_stale(monkeypatch):
-    service = fresh_service()
-    calls = []
-    monkeypatch.setattr(service, "load_all_features",
-                        lambda feature_file=None, namespace=None: calls.append(namespace))
-    monkeypatch.setattr("service.feature_service.time.monotonic", lambda: 100.)
-
-    service.namespaces["user"]["loaded_at"] = 95.
-    service.refresh_if_stale(10)
-    assert calls == []
-
-    service.namespaces["user"]["loaded_at"] = 80.
-    service.refresh_if_stale(10, namespace="user")
-    assert calls == ["user"]
-
-    service.refresh_if_stale(0, namespace="user")
-    assert calls == ["user"]
+from core.service.event_features import merge_event_features, refresh_window_stats
+from core.service.feature_service import FeatureService
+from core.service.feature_source import RedisFeatureSource
 
 
 def test_merge_event_features_overlays_snapshot_without_recreating_entities():
@@ -70,7 +14,7 @@ def test_merge_event_features_overlays_snapshot_without_recreating_entities():
         1: {"entityId": "deleted", "features": {"event_count": 99}},
     }
 
-    merged = fresh_service()._merge_event_features(entities, snapshots)
+    merged = merge_event_features(entities, snapshots)
 
     assert merged.to_dict("records") == [{
         "id": "u1", "country": "CN", "event_count": 7, "event_click_count": 3,
@@ -78,14 +22,14 @@ def test_merge_event_features_overlays_snapshot_without_recreating_entities():
 
 
 def test_merge_rematerializes_time_dependent_features(monkeypatch):
-    monkeypatch.setattr("service.feature_service.time.time", lambda: 200000.)
+    monkeypatch.setattr("core.service.event_features.time.time", lambda: 200000.)
     entities = pd.DataFrame([{"id": "u1"}])
     snapshots = {0: {"entityId": "u1", "features": {
         "event_last_time": 100000, "event_recency_seconds": 0,
         "event_count_1d": 2, "event_count_7d": 2,
     }, "recentEventTimeCounts": {"100000": 1, "190000": 1}}}
 
-    merged = fresh_service()._merge_event_features(entities, snapshots).iloc[0]
+    merged = merge_event_features(entities, snapshots).iloc[0]
 
     assert merged.event_recency_seconds == 100000
     assert merged.event_count_1d == 1
@@ -97,7 +41,7 @@ def test_merge_ignores_realtime_snapshot_from_another_catalog():
     snapshots = {0: {"entityId": "u1", "catalogVersion": 1,
                      "catalogSha256": "different", "features": {"event_count": 1}}}
 
-    merged = fresh_service()._merge_event_features(entities, snapshots)
+    merged = merge_event_features(entities, snapshots)
 
     assert merged.to_dict("records") == [{"id": "u1", "country": "CN"}]
 
@@ -110,13 +54,13 @@ def test_merge_ignores_stale_catalog_snapshot_for_deleted_entity():
         1: {"entityId": "u1", "features": {"event_count": 4}},
     }
 
-    merged = fresh_service()._merge_event_features(entities, snapshots)
+    merged = merge_event_features(entities, snapshots)
 
     assert merged.to_dict("records") == [{"id": "u1", "event_count": 4}]
 
 
 def test_load_user_feature_reads_realtime_snapshot(monkeypatch):
-    service = fresh_service()
+    service = RedisFeatureSource()
     values = {
         "user:*": {0: {"id": "u1", "country": "CN"}},
         "feature:user:*": {0: {
@@ -124,7 +68,7 @@ def test_load_user_feature_reads_realtime_snapshot(monkeypatch):
             "stringFeatures": {"preferred_categories": "books,music"},
         }},
     }
-    monkeypatch.setattr(service, "_batch_load",
+    monkeypatch.setattr(service, "batch_load",
                         lambda pattern, batch_size=500: values[pattern])
 
     users = service.load_user_feature().users.set_index("id")
@@ -135,7 +79,7 @@ def test_load_user_feature_reads_realtime_snapshot(monkeypatch):
 
 
 def test_load_item_feature_materializes_content_for_online_encoding(monkeypatch):
-    service = fresh_service()
+    service = RedisFeatureSource()
     published = int(pd.Timestamp.now(tz="UTC").timestamp()) - 7200
     values = {
         "item:*": {0: {
@@ -145,7 +89,7 @@ def test_load_item_feature_materializes_content_for_online_encoding(monkeypatch)
         "feature:item:*": {},
     }
     monkeypatch.setattr(
-        service, "_batch_load", lambda pattern, batch_size=500: values[pattern]
+        service, "batch_load", lambda pattern, batch_size=500: values[pattern]
     )
 
     item_feature = service.load_item_feature()
@@ -159,32 +103,32 @@ def test_load_item_feature_materializes_content_for_online_encoding(monkeypatch)
 def test_sessions_validate_catalog_and_refresh_recency(monkeypatch):
     from algorithm.feature.feature_catalog import FeatureCatalog
     catalog = FeatureCatalog.load()
-    service = fresh_service()
-    monkeypatch.setattr("service.feature_service.time.time", lambda: 200.)
-    monkeypatch.setattr(service, "_batch_load", lambda *args, **kwargs: {
+    service = RedisFeatureSource()
+    monkeypatch.setattr("core.service.event_features.time.time", lambda: 200.)
+    monkeypatch.setattr(service, "batch_load", lambda *args, **kwargs: {
         0: {"entityId": "good", "catalogVersion": catalog.version,
             "catalogSha256": catalog.sha256, "features": {
                 "event_count": 2, "event_last_time": 150, "event_recency_seconds": 0}},
         1: {"entityId": "bad", "catalogVersion": 1, "catalogSha256": "bad",
             "features": {"event_count": 100}},
     })
-    rows = service._load_session_features().set_index("id")
+    rows = service.load_session_features().set_index("id")
     assert rows.loc["good", "event_recency_seconds"] == 50
     assert pd.isna(rows.loc["bad", "event_count"])
 
 
 def test_sessions_accept_pinned_producer_catalog(monkeypatch):
-    service = fresh_service()
-    monkeypatch.setattr(service, "_batch_load", lambda *args, **kwargs: {
+    service = RedisFeatureSource()
+    monkeypatch.setattr(service, "batch_load", lambda *args, **kwargs: {
         0: {"entityId": "s", "catalogVersion": 17, "catalogSha256": "pinned",
             "features": {"event_count": 2}},
     })
-    assert service._load_session_features().empty
-    assert service._load_session_features((17, "pinned")).iloc[0].event_count == 2
+    assert service.load_session_features().empty
+    assert service.load_session_features((17, "pinned")).iloc[0].event_count == 2
 
 
 def test_refresh_decays_short_windows_rates_and_commerce_means(monkeypatch):
-    monkeypatch.setattr("service.feature_service.time.time", lambda: 200000.)
+    monkeypatch.setattr("core.service.event_features.time.time", lambda: 200000.)
     features = {
         "event_expose_count_5m": 1, "event_value_sum_5m": 5,
         "event_expose_count_1h": 2, "event_value_sum_1h": 7,
@@ -199,7 +143,7 @@ def test_refresh_decays_short_windows_rates_and_commerce_means(monkeypatch):
         "199999": {"count": 1, "count:click": 1, "value_sum": 3,
                    "price_count:click": 1, "price_sum:click": 20},
     }
-    rows = fresh_service()._merge_event_features(pd.DataFrame([{"id": "u"}]), {
+    rows = merge_event_features(pd.DataFrame([{"id": "u"}]), {
         0: {"entityId": "u", "features": features, "recentEventStats": stats}})
     row = rows.iloc[0]
     assert row.event_expose_count_5m == 0
@@ -230,12 +174,12 @@ def test_refresh_decays_short_windows_rates_and_commerce_means(monkeypatch):
 def test_empty_window_histogram_clears_old_values():
     features = {"event_expose_count_5m": 5, "event_ctr_7d": 2,
                 "event_click_price_mean_1d": 80}
-    fresh_service()._refresh_window_stats(features, {}, 100)
+    refresh_window_stats(features, {}, 100)
     assert all(value == 0 for value in features.values())
 
 
 def test_replay_checks_snapshot_clock_and_freezes_recency(monkeypatch):
-    from config import Config, replay_epoch
+    from core.server.config import Config, replay_epoch
 
     monkeypatch.setenv("OPENREC_REPLAY_EPOCH_SECONDS", "1700000000000")
     with pytest.raises(ValueError):
@@ -245,9 +189,9 @@ def test_replay_checks_snapshot_clock_and_freezes_recency(monkeypatch):
     snapshot = {"entityId": "u", "asOfTime": 99,
                 "features": {"event_recency_seconds": 0, "event_last_time": 70}}
     with pytest.raises(ValueError, match="cutoff"):
-        fresh_service()._merge_event_features(users, {"u": snapshot})
+        merge_event_features(users, {"u": snapshot})
     snapshot["asOfTime"] = 100
-    result = fresh_service()._merge_event_features(users, {"u": snapshot})
+    result = merge_event_features(users, {"u": snapshot})
     assert result.iloc[0].event_recency_seconds == 30
 
 
@@ -259,7 +203,7 @@ def test_training_and_redis_event_vectors_match_at_replay_cutoff(
     from algorithm.feature.event_feature import enrich_entity_features
     from algorithm.feature.feature_space import FeatureSpace
 
-    from config import Config
+    from core.server.config import Config
 
     clock = 1_700_000_000
     monkeypatch.setattr(Config.SERVER, "REPLAY_EPOCH_SECONDS", clock)
@@ -283,9 +227,9 @@ def test_training_and_redis_event_vectors_match_at_replay_cutoff(
     space = FeatureSpace.for_model(family, target, selection, relative_time=True).fit(frames["user"], frames[target])
     path = tmp_path / "rank.features.json"
     space.save(path)
-    service = fresh_service()
-    monkeypatch.setattr(service, "_batch_load", lambda pattern, batch_size: data[pattern])
-    actual = service.prepare_all_features(path)
+    service = RedisFeatureSource()
+    monkeypatch.setattr(service, "batch_load", lambda pattern, batch_size: data[pattern])
+    actual = FeatureService(source=service).prepare_all_features(path)
     expected = space.build_maps(frames["user"], frames[target])
     for role, vectors in zip(("users", "items"), expected):
         assert actual[role].keys() == vectors.keys()
@@ -295,7 +239,7 @@ def test_training_and_redis_event_vectors_match_at_replay_cutoff(
 
 
 def test_stream_replay_ages_only_complete_past_buckets(monkeypatch):
-    from config import Config
+    from core.server.config import Config
 
     monkeypatch.setattr(Config.SERVER, "REPLAY_EPOCH_SECONDS", 1000)
     monkeypatch.setattr(Config.SERVER, "REPLAY_STREAM_SNAPSHOTS", True)
@@ -307,7 +251,7 @@ def test_stream_replay_ages_only_complete_past_buckets(monkeypatch):
                 "recentEventStats": {"500": {"count:expose": 1}}}
 
     def merge(**changes):
-        return fresh_service()._merge_event_features(entities, {"u": dict(snapshot, **changes)})
+        return merge_event_features(entities, {"u": dict(snapshot, **changes)})
 
     assert merge().iloc[0].event_expose_count_5m == 0
     assert merge().iloc[0].event_recency_seconds == 500
@@ -324,8 +268,8 @@ def test_freshness_batch_uses_full_request_and_ignores_supplied_fields():
     from algorithm.feature.feature_catalog import FRESHNESS_FEATURES
     from algorithm.feature.feature_space import FeatureSpace
 
-    from inference.batch import prepare_batch
-    from proto import UserItems
+    from core.inference.batch import prepare_batch
+    from core.server.proto import UserItems
 
     users = pd.DataFrame({"id": ["u", "v"], "event_count": [1, 2]})
     items = pd.DataFrame({"id": ["a", "b"], "event_count": [5, 2]})
@@ -341,7 +285,7 @@ def test_freshness_batch_uses_full_request_and_ignores_supplied_fields():
     request = UserItems(user_id="u", item_ids=["a", "missing", "b"],
                         context={"request_time": 100000},
                         candidate_contexts={"a": {"freshness_rank_ratio": 99}})
-    batch = prepare_batch(request, runtime, None)
+    batch = prepare_batch(request, runtime)
     expected = space.transform_candidates(users.iloc[[0, 0]], items, contexts=offline.iloc[[0, 2]])
     np.testing.assert_array_equal(batch.matrix(), expected.astype(np.float32))
     assert batch.missing_scores == {"missing": 0.0}
@@ -354,8 +298,8 @@ def test_full_scan_reads_bounded_batches_and_checks_nil(monkeypatch):
     redis.scan_iter.return_value = iter([b"item:a", b"item:b", b"item:c"])
     redis.mget_values.side_effect = [[b'{"id":"a"}', b'{"id":"b"}'], [None]]
     redis.batch_get_values.return_value = [None]  # deleted between SCAN and read
-    monkeypatch.setattr("service.feature_service.get_redis_client", lambda: redis)
-    rows = fresh_service()._batch_load("item:*", batch_size=2)
+    monkeypatch.setattr("core.service.feature_source.get_redis_client", lambda: redis)
+    rows = RedisFeatureSource.batch_load("item:*", batch_size=2)
     assert list(rows.values()) == [{"id": "a"}, {"id": "b"}]
     assert [call.args[0] for call in redis.mget_values.call_args_list] == [
         ["item:a", "item:b"], ["item:c"]]
@@ -369,6 +313,6 @@ def test_full_scan_rejects_non_string_key(monkeypatch):
     redis.scan_iter.return_value = iter([b"item:bad"])
     redis.mget_values.return_value = [None]
     redis.batch_get_values.side_effect = RuntimeError("WRONGTYPE")
-    monkeypatch.setattr("service.feature_service.get_redis_client", lambda: redis)
+    monkeypatch.setattr("core.service.feature_source.get_redis_client", lambda: redis)
     with pytest.raises(RuntimeError, match="WRONGTYPE"):
-        fresh_service()._batch_load("item:*")
+        RedisFeatureSource.batch_load("item:*")

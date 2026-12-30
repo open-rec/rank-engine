@@ -2,12 +2,19 @@
 
 from dataclasses import replace
 
-import server
+from core.server import main as server
 from algorithm.rank.fm import FMModel
-from backends.torch_backend import TorchBackend
-from inference.runtime import BatchExecutor, ModelRuntime
-from models.base import LoadedModel
-from models.registry import MODEL_REGISTRY
+from core.backends.torch_backend import TorchBackend
+from core.inference.runtime import BatchExecutor, ModelRuntime
+from core.models.base import LoadedModel
+from core.models.bootstrap import Target
+from core.models.registry import MODEL_REGISTRY
+
+
+def set_default(monkeypatch, target, model, feature=None, kind="lr"):
+    defaults = server.Config.MODEL.DEFAULTS
+    value = Target(type=kind, model=model, feature=feature)
+    monkeypatch.setattr(server.Config.MODEL, "DEFAULTS", defaults.model_copy(update={target: value}))
 
 
 def active_model(target="item"):

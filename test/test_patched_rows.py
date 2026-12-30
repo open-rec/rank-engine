@@ -5,7 +5,7 @@ import weakref
 
 import pytest
 
-from inference.rows import PatchedRows, lookup
+from core.inference.rows import PatchedRows, lookup
 
 
 def test_delete_reinsert_and_single_base_after_many_patches(monkeypatch):

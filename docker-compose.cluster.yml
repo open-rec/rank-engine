@@ -2,6 +2,7 @@ services:
   rank-engine:
     build:
       context: .
+      dockerfile: docker/Dockerfile
       args:
         RANK_BASE_IMAGE: ${RANK_BASE_IMAGE:-pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime}
         PIP_INDEX_URL: ${RANK_PIP_INDEX_URL:-https://pypi.org/simple}
@@ -14,13 +15,21 @@ services:
       OPENREC_REPLAY_EPOCH_SECONDS: "${OPENREC_REPLAY_EPOCH_SECONDS:-}"
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      MODEL_TYPE: lr
-      MODEL_PATH: /bootstrap-models/rank/item/lr/lr.pth
-      MODEL_FEATURE_PATH: /bootstrap-models/rank/item/lr/lr.features.json
-      USER_MODEL_PATH: /bootstrap-models/rank/user/lr/lr.pth
-      USER_MODEL_FEATURE_PATH: /bootstrap-models/rank/user/lr/lr.features.json
+      RANK_MODEL_CONFIG: /etc/rank-engine/models.yaml
+      RANK_BOOTSTRAP_ROOT: /bootstrap-models
+      ITEM_MODEL_TYPE: ${ITEM_MODEL_TYPE:-}
+      USER_MODEL_TYPE: ${USER_MODEL_TYPE:-}
+      MODEL_TYPE: ${MODEL_TYPE:-}
+      MODEL_PATH: ${MODEL_PATH:-}
+      MODEL_FEATURE_PATH: ${MODEL_FEATURE_PATH:-}
+      USER_MODEL_PATH: ${USER_MODEL_PATH:-}
+      USER_MODEL_FEATURE_PATH: ${USER_MODEL_FEATURE_PATH:-}
       MODEL_REQUIRED: "false"
       MODEL_STATE_DIR: /models/active
+      RANK_RUNTIME_URL: ${RANK_RUNTIME_URL:-}
+      RANK_RUNTIME_NAMESPACE: ${RANK_RUNTIME_NAMESPACE:-}
+      PGUSER: ${OPENREC_METADATA_USER:-openrec}
+      PGPASSWORD: ${OPENREC_METADATA_PASSWORD:-openrec-dev-change-me}
       MODEL_SYNC_SECONDS: "${MODEL_SYNC_SECONDS:-2}"
       MODEL_DEVICE: auto
       FEATURE_REFRESH_SECONDS: "${FEATURE_REFRESH_SECONDS:-300}"
@@ -31,6 +40,12 @@ services:
       RANK_GC_FREEZE_STARTUP: "${RANK_GC_FREEZE_STARTUP:-false}"
       RANK_THREAD_SWITCH_MS: "${RANK_THREAD_SWITCH_MS:-0}"
     volumes:
+      - type: bind
+        source: ${RANK_MODEL_CONFIG:-./conf/models.yaml}
+        target: /etc/rank-engine/models.yaml
+        read_only: true
+        bind:
+          create_host_path: false
       - openrec-model-artifacts:/models
       - ${OPENREC_MODEL_ROOT:-../openrec/model}:/bootstrap-models:ro
     ports:

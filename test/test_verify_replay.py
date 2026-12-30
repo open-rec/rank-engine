@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from verify_replay import check_vectors, verify
+from core.server.verify_replay import check_vectors, verify
 
 
 def test_parity_checks_ids_finiteness_and_every_float32_value():

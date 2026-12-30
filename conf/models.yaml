@@ -1,0 +1,13 @@
+# Defaults for the two ranking targets. Choose lr, fm or lightgbm independently.
+# A type alone selects rank/<target>/<type>/<type>.{pth,txt} and its .features.json.
+# For custom artifacts, uncomment model and feature and set paths relative to
+# RANK_BOOTSTRAP_ROOT or use absolute paths visible to the serving process.
+item:
+  type: lr
+  # model: rank/item/lr/lr.pth
+  # feature: rank/item/lr/lr.features.json
+
+user:
+  type: lr
+  # model: rank/user/lr/lr.pth
+  # feature: rank/user/lr/lr.features.json

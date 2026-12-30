@@ -11,13 +11,13 @@ from algorithm.feature.feature_space import (
 )
 from algorithm.rank.fm import FMModel
 from algorithm.rank.lr import LRModel
-from proto import UserItems
-from models.common.projection import prepare_torch
-from models.base import LoadedModel
-from backends.torch_backend import TorchBackend
+from core.server.proto import UserItems
+from core.models.common.projection import prepare_torch
+from core.models.base import LoadedModel
+from core.backends.torch_backend import TorchBackend
 from helpers import install_model
 from helpers import runtime_for
-import server
+from core.server import main as server
 
 
 def serving_model(kind, dynamic=True):
@@ -114,7 +114,7 @@ def test_refresh_atomically_replaces_projections(kind, monkeypatch):
     request = UserItems(user_id="u", candidate_ids=["a", "b"], session_id="s")
     before = server.score(request)["data"]
     replacement = {**original, "items": {key: row + 1 for key, row in original["items"].items()}}
-    monkeypatch.setattr(server.feature_service, "prepare_all_features", lambda path: replacement)
+    monkeypatch.setattr(server.feature_service, "build_snapshot", lambda path, space: replacement)
     server.model_service.refresh_features("item", force=True)
     replacement_runtime = server.model_service.current("item")
     assert replacement_runtime.snapshot is replacement
@@ -130,7 +130,7 @@ def test_failed_projection_refresh_retains_previous_snapshot(monkeypatch):
     original = model.feature_snapshot
     original_runtime = install_model(model, projected=True)
     invalid = {**original, "items": {"a": np.zeros(3)}}
-    monkeypatch.setattr(server.feature_service, "prepare_all_features", lambda path: invalid)
+    monkeypatch.setattr(server.feature_service, "build_snapshot", lambda path, space: invalid)
     with pytest.raises(ValueError, match="feature block"):
         server.model_service.refresh_features("item", force=True)
     assert server.model_service.current("item") is original_runtime

@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 import torch
 
-from proto import Model, UserItems
-from models.lightgbm.predictor import LightGBMGPUModel
+from core.server.proto import Model, UserItems
+from core.models.lightgbm.predictor import LightGBMGPUModel
 from helpers import active_model, install_model
-import server
-import models.lightgbm.model as lightgbm_definition
+from core.server import main as server
+import core.models.lightgbm.model as lightgbm_definition
 
 
 def test_gpu_initialization_failure_does_not_publish(monkeypatch, tmp_path):
@@ -17,6 +17,7 @@ def test_gpu_initialization_failure_does_not_publish(monkeypatch, tmp_path):
         np.array([[0, 0], [1, 1]], dtype=np.float32), np.array([0, 1])
     )
     path = tmp_path / "model.txt"
+    (tmp_path / "features.json").write_text("{}")
     model.save(path)
     monkeypatch.setattr(server.feature_service, "prepare_all_features", lambda path: {
         "dim": 2, "users": {"u": np.zeros(1)}, "items": {"i": np.zeros(1)},
@@ -28,7 +29,7 @@ def test_gpu_initialization_failure_does_not_publish(monkeypatch, tmp_path):
         raise RuntimeError("GPU backend unavailable")
     monkeypatch.setattr(lightgbm_definition, "LightGBMGPUModel", fail)
     with pytest.raises(RuntimeError, match="GPU backend unavailable"):
-        server.model_service.load(Model(type="lightgbm", model=str(path), feature="features.json"))
+        server.model_service.load(Model(type="lightgbm", model=str(path), feature=str(tmp_path / "features.json")))
     assert active_model() is previous
     assert not server.model_service.state_path("item").exists()
 
@@ -38,7 +39,7 @@ def test_gpu_initialization_failure_does_not_publish(monkeypatch, tmp_path):
 @pytest.mark.parametrize("categorical", [False, True])
 def test_real_gpu_lightgbm_matches_cpu(monkeypatch, tmp_path, zero_as_missing, categorical, boosting):
     if not torch.cuda.is_available():
-        pytest.skip("requires a visible CUDA GPU and requirements-cuda.txt")
+        pytest.skip("requires a visible CUDA GPU and requirements/cuda.txt")
     import lightgbm as lgb
     # Do not skip a missing nvForest installation on GPU: the image must include it.
     import nvforest  # noqa: F401
@@ -55,12 +56,13 @@ def test_real_gpu_lightgbm_matches_cpu(monkeypatch, tmp_path, zero_as_missing, c
                          "zero_as_missing": zero_as_missing, "boosting": boosting,
                          "bagging_fraction": .8, "bagging_freq": 1}, data, num_boost_round=12)
     path = tmp_path / "model.txt"
+    (tmp_path / "features.json").write_text("{}")
     booster.save_model(path)
     monkeypatch.setattr(server.Config.MODEL, "DEVICE", "auto")
     snapshot = {"dim": 4, "users": {"u": np.zeros(0)},
                 "items": {str(i): row for i, row in enumerate(features)}, "sessions": {}}
     monkeypatch.setattr(server.feature_service, "prepare_all_features", lambda path: snapshot)
-    info = server.model_service.load(Model(type="lightgbm", model=str(path), feature="features.json"))
+    info = server.model_service.load(Model(type="lightgbm", model=str(path), feature=str(tmp_path / "features.json")))
     assert info["device"] == "cuda"
     assert isinstance(active_model(), LightGBMGPUModel)
     actual = active_model().predict_proba(features)
