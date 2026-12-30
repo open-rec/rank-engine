@@ -2,6 +2,14 @@
 
 [OpenRec Rank Engine](../README.md)
 
+## CPU and GPU images
+
+The prebuilt OpenRec workspace uses `docker/Dockerfile.cpu` for CPU inference.
+It installs CPU-only PyTorch and verifies the serving imports during the build.
+The CUDA image remains in `docker/Dockerfile`. Pass `--gpu` to the Cluster
+launcher to request one NVIDIA device. The CPU and GPU containers share the
+model configuration and API.
+
 ## Run tests in Docker
 
 Check out `rank-engine` and `rec-algorithm` side by side. From `rank-engine`, run the

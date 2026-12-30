@@ -87,7 +87,7 @@ async def lifespan(app):
             sys.setswitchinterval(interval)
 
 
-app = FastAPI(title="OpenRec Rank Engine", version="0.2.7", lifespan=lifespan)
+app = FastAPI(title="OpenRec Rank Engine", version="0.2.8", lifespan=lifespan)
 Gauge("openrec_rank_thread_switch_seconds", "Python worker thread switch interval").set_function(
     sys.getswitchinterval
 )

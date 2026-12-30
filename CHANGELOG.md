@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8 — 2026-12-30
+
+- Add a CPU serving image for the starter workspace. Keep the separate CUDA and nvForest image for GPU deployments.
+- Allow Compose to select the Dockerfile, serving image and model device.
+- Install the CPU build of PyTorch in CI and check the installed runtime before testing.
+
 ## 0.2.7 — 2026-12-30
 
 - Score explicit `user_ids` and `item_ids` as well as generic `candidate_ids`. Reject conflicting typed lists.

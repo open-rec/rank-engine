@@ -1,0 +1,22 @@
+# CPU image for the starter workspace. Keep CUDA and nvForest in docker/Dockerfile.
+ARG CPU_BASE_IMAGE=python:3.11-slim
+FROM ${CPU_BASE_IMAGE}
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DEFAULT_TIMEOUT=180
+WORKDIR /opt/openrec/rank-engine
+COPY requirements/base.txt requirements/common.txt ./requirements/
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir --no-deps --index-url "$TORCH_CPU_INDEX" torch==2.10.0+cpu \
+    && pip install --no-cache-dir -r requirements/base.txt && pip check
+COPY --from=algorithm . /tmp/rec-algorithm
+RUN pip install --no-cache-dir /tmp/rec-algorithm && rm -rf /tmp/rec-algorithm
+COPY core ./core
+COPY conf ./conf
+COPY --chmod=755 start.sh ./
+RUN python -c "import torch, lightgbm; assert torch.version.cuda is None; from core.server.main import app"
+EXPOSE 8123
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8123/health', timeout=3)"
+ENTRYPOINT ["./start.sh"]
