@@ -2,13 +2,13 @@ services:
   rank-engine:
     build:
       context: .
-      dockerfile: docker/Dockerfile
+      dockerfile: ${RANK_DOCKERFILE:-docker/Dockerfile}
       args:
         RANK_BASE_IMAGE: ${RANK_BASE_IMAGE:-pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime}
         PIP_INDEX_URL: ${RANK_PIP_INDEX_URL:-https://pypi.org/simple}
       additional_contexts:
         algorithm: ../rec-algorithm
-    image: openrec/rank-engine:latest
+    image: ${OPENREC_RANK_IMAGE:-openrec/rank-engine:latest}
     container_name: rank-engine
     restart: unless-stopped
     environment:
@@ -31,7 +31,7 @@ services:
       PGUSER: ${OPENREC_METADATA_USER:-openrec}
       PGPASSWORD: ${OPENREC_METADATA_PASSWORD:-openrec-dev-change-me}
       MODEL_SYNC_SECONDS: "${MODEL_SYNC_SECONDS:-2}"
-      MODEL_DEVICE: auto
+      MODEL_DEVICE: ${MODEL_DEVICE:-auto}
       FEATURE_REFRESH_SECONDS: "${FEATURE_REFRESH_SECONDS:-300}"
       FEATURE_DELTA_SECONDS: "${FEATURE_DELTA_SECONDS:-0}"
       FEATURE_MISS_REFRESH_SECONDS: "${FEATURE_MISS_REFRESH_SECONDS:-0}"
